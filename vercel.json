@@ -18,10 +18,10 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": "[Bb]ot|[Cc]rawler|[Ss]pider|[Pp]review|[Ff]etcher|[Ll]ink[- ]?[Ee]xpand|[Ss]ara|[Cc]opilot|[Cc]hatGPT|[Oo]penAI|[Aa]nthropic|[Cc]laude|[Pp]erplexity|[Bb]ingPreview|[Ff]acebookexternalhit|[Ff]acebot|[Tt]witterbot|[Xx]Bot|[Ll]inked[Ii]n|[Ss]lack|[Dd]iscord|[Tt]elegram|[Ww]hats[Aa]pp|[Pp]interest|[Rr]eddit|[Ss]kypeUriPreview|[Ll]ine/|[Tt]ikTok|[Gg]ooglebot|[Bb]ingbot|[Yy]andex|[Aa]pplebot|[Ss]napchat"
+          "value": "[Bb]ot|[Cc]rawler|[Ss]pider|[Pp]review|[Ff]etcher|[Ll]ink[- ]?[Ee]xpand|[Ss]ara|[Cc]opilot|[Cc]hatGPT|[Oo]penAI|[Aa]nthropic|[Cc]laude|[Pp]erplexity|[Ff]acebookexternalhit|[Tt]witterbot|[Xx]Bot|[Ll]inked[Ii]n|[Ss]lack|[Dd]iscord|[Tt]elegram|[Ww]hats[Aa]pp|[Pp]interest|[Rr]eddit|[Ss]kypeUriPreview|[Tt]ikTok|[Gg]ooglebot|[Bb]ingbot|[Yy]andex|[Aa]pplebot"
         }
       ],
-      "destination": "/api/projects?preview=1&lang=:lang&name=:project"
+      "destination": "/api/project-preview?lang=:lang&name=:project"
     },
     { "source": "/(.*)", "destination": "/index.html" }
   ]

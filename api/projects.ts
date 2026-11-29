@@ -1,55 +1,24 @@
 import { createClient } from "@supabase/supabase-js";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import type { Language, Project } from "../src/types/projects.js";
+import type { Project } from "../src/types/projects.js";
 import { attachContributorAssignments } from "../src/server/contributor-data.js";
 import { trackDatabaseActivity } from "../src/server/database-activity.js";
 import { projectSlug } from "../src/utils/projectSlug.js";
-import {
-  renderProjectPreviewHtml,
-  type ProjectPreviewSource,
-} from "../src/utils/projectPreview.js";
 
 interface ApiRequest {
   method?: string;
   url?: string;
-  headers: {
-    host?: string;
-    "x-forwarded-host"?: string | string[];
-    "x-forwarded-proto"?: string | string[];
-  };
+  headers: { host?: string };
 }
 
 interface ApiResponse {
   status(code: number): ApiResponse;
   setHeader(name: string, value: string | number | readonly string[]): ApiResponse;
   json(body: unknown): ApiResponse;
-  end(body?: string): ApiResponse;
 }
 type Environment = Record<string, string | undefined>;
 
 const cacheControl = "s-maxage=30, stale-while-revalidate=60";
-
-function headerValue(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
-}
-
-function isProjectPreviewData(value: unknown): value is ProjectPreviewSource {
-  if (typeof value !== "object" || value === null) return false;
-  if (!("name" in value) || typeof value.name !== "string") return false;
-  if (
-    !("description" in value) ||
-    typeof value.description !== "object" ||
-    value.description === null ||
-    !("en" in value.description) ||
-    typeof value.description.en !== "string" ||
-    !("zh" in value.description) ||
-    typeof value.description.zh !== "string"
-  ) {
-    return false;
-  }
-  return "primary_media" in value &&
-    (typeof value.primary_media === "string" || value.primary_media === null);
-}
 
 export async function handleProjectsRequest(
   request: ApiRequest,
@@ -114,39 +83,6 @@ export async function handleProjectsRequest(
       );
       if (!project) {
         response.status(404).json({ error: "Project not found." });
-        return;
-      }
-
-      if (requestUrl.searchParams.get("preview") === "1") {
-        const languageParam = requestUrl.searchParams.get("lang");
-        if (languageParam !== "en" && languageParam !== "zh") {
-          response.setHeader("Cache-Control", "no-store");
-          response.setHeader("Content-Type", "text/plain; charset=utf-8");
-          response.status(400).end("Invalid project preview language.");
-          return;
-        }
-
-        if (!isProjectPreviewData(project)) {
-          response.setHeader("Cache-Control", "no-store");
-          response.setHeader("Content-Type", "text/plain; charset=utf-8");
-          response.status(503).end("Project preview is temporarily unavailable.");
-          return;
-        }
-
-        const host =
-          headerValue(request.headers["x-forwarded-host"]) ??
-          request.headers.host ??
-          "localhost";
-        const forwardedProtocol = headerValue(request.headers["x-forwarded-proto"]);
-        const protocol = forwardedProtocol ??
-          (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
-        const origin = `${protocol}://${host}`;
-
-        response.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate=600");
-        response.setHeader("Content-Type", "text/html; charset=utf-8");
-        response.status(200).end(
-          renderProjectPreviewHtml(project, languageParam, origin),
-        );
         return;
       }
 

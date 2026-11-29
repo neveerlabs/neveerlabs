@@ -1,6 +1,6 @@
-import type { Language, Project } from "../types/projects";
-import { plainMarkdownText } from "./markdownText";
-import { projectMediaPath, projectSlug } from "./projectSlug";
+import type { Language, Project } from "../types/projects.js";
+import { plainMarkdownText } from "./markdownText.js";
+import { projectMediaPath, projectSlug } from "./projectSlug.js";
 
 export type ProjectPreviewSource = Pick<
   Project,
@@ -55,8 +55,8 @@ export function renderProjectPreviewHtml(
   const title = projectPreviewTitle(project);
   const description = projectPreviewDescription(project, language);
   const canonicalUrl = `${origin}/${language}/projects/${encodeURIComponent(projectSlug(project.name))}`;
-  const relativeImage = projectPreviewImage(project) ?? "/images/og-preview.png";
-  const imageUrl = new URL(relativeImage, origin).href;
+  const imagePath = projectPreviewImage(project) ?? "/images/og-preview.png";
+  const imageUrl = new URL(imagePath, origin).href;
   const escapedTitle = escapeHtml(title);
   const escapedDescription = escapeHtml(description);
   const escapedCanonicalUrl = escapeHtml(canonicalUrl);

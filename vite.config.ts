@@ -4,6 +4,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { handleAdminRequest } from "./src/server/admin-handler";
 import { handleReleaseArchiveRequest } from "./src/server/archive-handler";
+import { handleProjectPreviewRequest } from "./src/server/project-preview";
 import { handleProjectsRequest } from "./api/projects";
 
 declare const process: {
@@ -82,6 +83,75 @@ function localProjectsApiPlugin(env: Record<string, string | undefined>): Plugin
           {
             method: request.method,
             url: request.url,
+            headers: { host: request.headers.host },
+          },
+          {
+            status(code) {
+              response.statusCode = code;
+              return this;
+            },
+            setHeader(name, value) {
+              response.setHeader(name, value);
+              return this;
+            },
+            json(body) {
+              response.end(JSON.stringify(body));
+              return this;
+            },
+          },
+          env,
+        ).catch((error: unknown) => {
+          server.config.logger.error(
+            error instanceof Error ? error.message : String(error),
+          );
+          if (!response.headersSent) {
+            response.statusCode = 500;
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
+          }
+          response.end(JSON.stringify({ error: "Projects are temporarily unavailable." }));
+        });
+      });
+    },
+  };
+}
+
+function localProjectPreviewPlugin(env: Record<string, string | undefined>): Plugin {
+  const previewCrawler =
+    /bot|crawler|spider|preview|fetcher|link[- ]?expand|sara|copilot|chatgpt|openai|anthropic|claude|perplexity|facebookexternalhit|twitterbot|xbot|linkedin|slack|discord|telegram|whatsapp|pinterest|reddit|skypeuripreview|tiktok|googlebot|bingbot|yandex|applebot/i;
+
+  return {
+    name: "local-project-preview",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const requestUrl = new URL(
+          request.url ?? "/",
+          `http://${request.headers.host ?? "localhost"}`,
+        );
+        const route = requestUrl.pathname.match(/^\/(en|zh)\/projects\/([^/]+)\/?$/);
+        const userAgent = request.headers["user-agent"] ?? "";
+        if (!route || !previewCrawler.test(userAgent)) {
+          next();
+          return;
+        }
+
+        let projectName: string;
+        try {
+          projectName = decodeURIComponent(route[2]);
+        } catch {
+          response.statusCode = 400;
+          response.setHeader("Content-Type", "text/plain; charset=utf-8");
+          response.end("Invalid project name.");
+          return;
+        }
+
+        const previewUrl = new URLSearchParams({
+          lang: route[1],
+          name: projectName,
+        });
+        void handleProjectPreviewRequest(
+          {
+            method: request.method,
+            url: `/api/project-preview?${previewUrl}`,
             headers: {
               host: request.headers.host,
               "x-forwarded-host": request.headers["x-forwarded-host"],
@@ -97,10 +167,6 @@ function localProjectsApiPlugin(env: Record<string, string | undefined>): Plugin
               response.setHeader(name, value);
               return this;
             },
-            json(body) {
-              response.end(JSON.stringify(body));
-              return this;
-            },
             end(body) {
               response.end(body);
               return this;
@@ -113,9 +179,9 @@ function localProjectsApiPlugin(env: Record<string, string | undefined>): Plugin
           );
           if (!response.headersSent) {
             response.statusCode = 500;
-            response.setHeader("Content-Type", "application/json; charset=utf-8");
+            response.setHeader("Content-Type", "text/plain; charset=utf-8");
           }
-          response.end(JSON.stringify({ error: "Projects are temporarily unavailable." }));
+          response.end("Project preview is temporarily unavailable.");
         });
       });
     },
@@ -240,11 +306,15 @@ export default defineConfig(({ mode }) => {
   };
 
   return {
+    server: {
+      allowedHosts: ["equations-souls-generally-artificial.trycloudflare.com"],
+    },
     plugins: [
       react(),
       tailwindcss(),
       deploymentMetadataPlugin(env),
       localProjectsApiPlugin(env),
+      localProjectPreviewPlugin(env),
       localReleaseArchivePlugin(env),
       localAdminApiPlugin(env),
     ],

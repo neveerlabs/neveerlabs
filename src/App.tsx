@@ -16,11 +16,6 @@ import {
 } from "lucide-react";
 import type { Project } from "./types/projects";
 import { projectSlug, releaseVersionPath } from "./utils/projectSlug";
-import {
-  projectPreviewDescription,
-  projectPreviewImage,
-  projectPreviewTitle,
-} from "./utils/projectPreview";
 import { AdminPage } from "./pages/AdminPage";
 import { ErrorPage } from "./pages/ErrorPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
@@ -1063,9 +1058,10 @@ function PortfolioApp() {
   useEffect(() => {
     const isProjectPage =
       currentPage === "project-detail" || currentPage === "project-releases";
+    const isProjectsSection = currentPage === "projects" || isProjectPage;
     const errorKind = currentPage === "not-found"
       ? "not-found"
-      : (currentPage === "projects" || isProjectPage) && projectsError
+      : isProjectsSection && projectsError
         ? projectsError === "not-found"
           ? "not-found"
           : "load-failed"
@@ -1082,7 +1078,7 @@ function PortfolioApp() {
         : isProjectPage && selectedProject
         ? currentPage === "project-releases"
           ? `${selectedProject.name} — ${releaseVersion ? `${releaseVersion} — ` : ""}${language === "en" ? "Releases" : "版本"} — neverlabs`
-          : projectPreviewTitle(selectedProject)
+          : `neverlabs - ${selectedProject.name}`
         : pageTitles[language][currentPage];
     const description =
       errorKind
@@ -1093,12 +1089,6 @@ function PortfolioApp() {
           : language === "en"
             ? "We couldn’t load this page. Please try again."
             : "页面暂时无法加载，请重试。"
-        : isProjectPage && selectedProject
-        ? currentPage === "project-detail"
-          ? projectPreviewDescription(selectedProject, language)
-          : selectedProject.description?.[language] ||
-            selectedProject.description?.en ||
-            ""
         : currentPage === "home"
           ? language === "en"
             ? "Muhammad Syalman Al Farizi — exploring ideas and engineering software, web & mobile applications, and practical tools through Neverlabs."
@@ -1117,12 +1107,17 @@ function PortfolioApp() {
       releaseVersion,
     );
     const canonicalUrl = `${window.location.origin}${canonicalPath}`;
-    const projectImage = isProjectPage && selectedProject
-      ? projectPreviewImage(selectedProject)
-      : null;
-    const imageUrl = projectImage
-      ? new URL(projectImage, window.location.origin).href
-      : `${window.location.origin}/images/og-preview.png`;
+    const websiteTitle = "neverlabs — personal brand";
+    const websiteDescription =
+      language === "en"
+        ? "Muhammad Syalman Al Farizi — exploring ideas and engineering software, web & mobile applications, and practical tools through Neverlabs."
+        : homeCopy.zh.intro;
+    const metadataTitle = isProjectsSection ? websiteTitle : title;
+    const metadataDescription = isProjectsSection ? websiteDescription : description;
+    const metadataUrl = isProjectsSection
+      ? `${window.location.origin}/`
+      : canonicalUrl;
+    const imageUrl = `${window.location.origin}/images/og-preview.png`;
 
     document.title = title;
     document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
@@ -1135,14 +1130,14 @@ function PortfolioApp() {
     canonicalLink.href = canonicalUrl;
 
     const metaContent: Record<string, string> = {
-      'meta[name="description"]': description,
-      'meta[property="og:url"]': canonicalUrl,
-      'meta[property="og:title"]': title,
-      'meta[property="og:description"]': description,
+      'meta[name="description"]': metadataDescription,
+      'meta[property="og:url"]': metadataUrl,
+      'meta[property="og:title"]': metadataTitle,
+      'meta[property="og:description"]': metadataDescription,
       'meta[property="og:image"]': imageUrl,
       'meta[property="og:image:secure_url"]': imageUrl,
-      'meta[name="twitter:title"]': title,
-      'meta[name="twitter:description"]': description,
+      'meta[name="twitter:title"]': metadataTitle,
+      'meta[name="twitter:description"]': metadataDescription,
       'meta[name="twitter:image"]': imageUrl,
     };
 
