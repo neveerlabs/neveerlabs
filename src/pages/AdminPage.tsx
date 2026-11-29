@@ -350,11 +350,23 @@ async function adminRequest<T>(
     body,
     credentials: "same-origin",
   });
-  const result = (await response.json()) as { error?: string } & T;
+  if (response.status === 401) {
+    window.dispatchEvent(new CustomEvent("neverlabs-admin-locked"));
+  }
+  const responseBody = await response.text();
+  if (!responseBody.trim()) {
+    throw new Error(`Admin API returned an empty response (${response.status}).`);
+  }
+  let result: { error?: string } & T;
+  try {
+    result = JSON.parse(responseBody) as { error?: string } & T;
+  } catch {
+    const contentType = response.headers.get("content-type") ?? "unknown";
+    throw new Error(
+      `Admin API returned a non-JSON response (${response.status}, ${contentType}). Check the deployment's API routing.`,
+    );
+  }
   if (!response.ok) {
-    if (response.status === 401) {
-      window.dispatchEvent(new CustomEvent("neverlabs-admin-locked"));
-    }
     throw new Error(result.error ?? `Admin request failed (${response.status}).`);
   }
   return result;

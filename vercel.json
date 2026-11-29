@@ -7,10 +7,11 @@
     }
   ],
   "rewrites": [
-    { "source": "/projects/:project/archive/public/media/:file", "destination": "/api/archive/public/media/:project/:file" },
-    { "source": "/projects/:project/archive/public/release/:version/:file", "destination": "/api/archive/release/:project/:version/:file" },
-    { "source": "/:lang/projects/:project/archive/public/release/:version/:file", "destination": "/api/archive/:lang/:project/public/release/:version/:file" },
-    { "source": "/:lang/projects/:project/archive/release/:version/:file", "destination": "/api/archive/:lang/:project/:version/:file" },
+    { "source": "/api/admin/:action*", "destination": "/api/admin-handler?adminAction=:action*" },
+    { "source": "/projects/:project/archive/public/media/:file", "destination": "/api/project-archive?type=media&project=:project&file=:file" },
+    { "source": "/projects/:project/archive/public/release/:version/:file", "destination": "/api/project-archive?type=release&project=:project&version=:version&file=:file" },
+    { "source": "/:lang/projects/:project/archive/public/release/:version/:file", "destination": "/api/project-archive?type=release&project=:project&version=:version&file=:file" },
+    { "source": "/:lang/projects/:project/archive/release/:version/:file", "destination": "/api/project-archive?type=release&project=:project&version=:version&file=:file" },
     {
       "source": "/:lang/projects/:project",
       "has": [
