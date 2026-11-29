@@ -1,5 +1,6 @@
-import { handleProjectsRequest } from "../../api/projects.js";
+import { createClient } from "@supabase/supabase-js";
 import type { Language } from "../types/projects.js";
+import { trackDatabaseActivity } from "./database-activity.js";
 import {
   projectPreviewDescription,
   projectPreviewImage,
@@ -22,12 +23,6 @@ interface PreviewResponse {
   status(code: number): PreviewResponse;
   setHeader(name: string, value: string | number | readonly string[]): PreviewResponse;
   end(body?: string): PreviewResponse;
-}
-
-interface ProjectApiResponse {
-  status(code: number): ProjectApiResponse;
-  setHeader(name: string, value: string | number | readonly string[]): ProjectApiResponse;
-  json(body: unknown): ProjectApiResponse;
 }
 
 type Environment = Record<string, string | undefined>;
@@ -137,36 +132,47 @@ export async function handleProjectPreviewRequest(
     return;
   }
 
-  let projectStatus = 200;
-  let projectData: unknown;
-  const apiResponse: ProjectApiResponse = {
-    status(code) {
-      projectStatus = code;
-      return this;
-    },
-    setHeader() {
-      return this;
-    },
-    json(body) {
-      projectData = body;
-      return this;
-    },
-  };
-  await handleProjectsRequest(
-    {
-      method: "GET",
-      url: `/api/projects?name=${encodeURIComponent(projectName)}`,
-      headers: { host: request.headers.host },
-    },
-    apiResponse,
-    env,
-  );
-
-  if (projectStatus !== 200 || !isProjectPreviewData(projectData)) {
+  const supabaseUrl = env.SUPABASE_URL;
+  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !serviceRoleKey) {
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Content-Type", "text/plain; charset=utf-8");
-    response.status(projectStatus === 404 ? 404 : 503)
-      .end(projectStatus === 404 ? "Project not found." : "Project preview is temporarily unavailable.");
+    response.status(503).end("Project preview is temporarily unavailable.");
+    return;
+  }
+
+  let project: ProjectPreviewSource | undefined;
+  try {
+    const supabase = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    await trackDatabaseActivity(supabase);
+    const { data: projects, error } = await supabase
+      .from("projects")
+      .select("name,description,primary_media")
+      .eq("visibility", "public");
+    if (error) throw error;
+
+    const matchedProject = (projects ?? []).find((candidate) =>
+      isProjectPreviewData(candidate) && (
+        candidate.name === projectName ||
+        candidate.name.toLowerCase() === projectName.toLowerCase() ||
+        projectSlug(candidate.name).toLowerCase() === projectSlug(projectName).toLowerCase()
+      )
+    );
+    if (isProjectPreviewData(matchedProject)) project = matchedProject;
+  } catch (error) {
+    console.error("Project preview request failed:", error);
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Content-Type", "text/plain; charset=utf-8");
+    response.status(503).end("Project preview is temporarily unavailable.");
+    return;
+  }
+
+  if (!project) {
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Content-Type", "text/plain; charset=utf-8");
+    response.status(404).end("Project not found.");
     return;
   }
 
@@ -182,6 +188,6 @@ export async function handleProjectPreviewRequest(
   response.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate=600");
   response.setHeader("Content-Type", "text/html; charset=utf-8");
   response.status(200).end(
-    renderProjectPreviewHtml(projectData, languageParam, origin),
+    renderProjectPreviewHtml(project, languageParam, origin),
   );
 }

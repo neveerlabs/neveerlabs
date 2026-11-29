@@ -18,7 +18,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": "[Ff]acebookexternalhit|[Ff]acebot|[Tt]witterbot|[Xx]Bot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Dd]iscordbot|[Tt]elegram[Bb]ot|[Ww]hats[Aa]pp|[Pp]interestbot|[Rr]edditbot|[Ss]kypeUriPreview|[Ll]ine/|[Tt]ikTokSpider|[Gg]ooglebot|[Bb]ingbot|[Yy]andex[Bb]ot|[Aa]pplebot|[Ss]napchat"
+          "value": "[Bb]ot|[Cc]rawler|[Ss]pider|[Pp]review|[Ff]etcher|[Ll]ink[- ]?[Ee]xpand|[Ss]ara|[Cc]opilot|[Cc]hatGPT|[Oo]penAI|[Aa]nthropic|[Cc]laude|[Pp]erplexity|[Bb]ingPreview|[Ff]acebookexternalhit|[Ff]acebot|[Tt]witterbot|[Xx]Bot|[Ll]inked[Ii]n|[Ss]lack|[Dd]iscord|[Tt]elegram|[Ww]hats[Aa]pp|[Pp]interest|[Rr]eddit|[Ss]kypeUriPreview|[Ll]ine/|[Tt]ikTok|[Gg]ooglebot|[Bb]ingbot|[Yy]andex|[Aa]pplebot|[Ss]napchat"
         }
       ],
       "destination": "/api/project-preview?lang=:lang&name=:project"
