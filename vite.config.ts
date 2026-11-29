@@ -4,7 +4,6 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { handleAdminRequest } from "./src/server/admin-handler";
 import { handleReleaseArchiveRequest } from "./src/server/archive-handler";
-import { handleProjectPreviewRequest } from "./src/server/project-preview";
 import { handleProjectsRequest } from "./api/projects";
 
 declare const process: {
@@ -83,56 +82,6 @@ function localProjectsApiPlugin(env: Record<string, string | undefined>): Plugin
           {
             method: request.method,
             url: request.url,
-            headers: { host: request.headers.host },
-          },
-          {
-            status(code) {
-              response.statusCode = code;
-              return this;
-            },
-            setHeader(name, value) {
-              response.setHeader(name, value);
-              return this;
-            },
-            json(body) {
-              response.end(JSON.stringify(body));
-              return this;
-            },
-          },
-          env,
-        ).catch((error: unknown) => {
-          server.config.logger.error(
-            error instanceof Error ? error.message : String(error),
-          );
-          if (!response.headersSent) {
-            response.statusCode = 500;
-            response.setHeader("Content-Type", "application/json; charset=utf-8");
-          }
-          response.end(JSON.stringify({ error: "Projects are temporarily unavailable." }));
-        });
-      });
-    },
-  };
-}
-
-function localProjectPreviewApiPlugin(env: Record<string, string | undefined>): Plugin {
-  return {
-    name: "local-project-preview-api",
-    configureServer(server) {
-      server.middlewares.use((request, response, next) => {
-        const requestUrl = new URL(
-          request.url ?? "/",
-          `http://${request.headers.host ?? "localhost"}`,
-        );
-        if (requestUrl.pathname !== "/api/project-preview") {
-          next();
-          return;
-        }
-
-        void handleProjectPreviewRequest(
-          {
-            method: request.method,
-            url: request.url,
             headers: {
               host: request.headers.host,
               "x-forwarded-host": request.headers["x-forwarded-host"],
@@ -148,6 +97,10 @@ function localProjectPreviewApiPlugin(env: Record<string, string | undefined>): 
               response.setHeader(name, value);
               return this;
             },
+            json(body) {
+              response.end(JSON.stringify(body));
+              return this;
+            },
             end(body) {
               response.end(body);
               return this;
@@ -160,9 +113,9 @@ function localProjectPreviewApiPlugin(env: Record<string, string | undefined>): 
           );
           if (!response.headersSent) {
             response.statusCode = 500;
-            response.setHeader("Content-Type", "text/plain; charset=utf-8");
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
           }
-          response.end("Project preview is temporarily unavailable.");
+          response.end(JSON.stringify({ error: "Projects are temporarily unavailable." }));
         });
       });
     },
@@ -292,7 +245,6 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       deploymentMetadataPlugin(env),
       localProjectsApiPlugin(env),
-      localProjectPreviewApiPlugin(env),
       localReleaseArchivePlugin(env),
       localAdminApiPlugin(env),
     ],
