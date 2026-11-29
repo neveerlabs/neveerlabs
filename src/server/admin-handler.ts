@@ -241,6 +241,20 @@ function encodeStorageObjectPath(path: string): string {
   return path.split("/").map((segment) => encodeURIComponent(segment)).join("/");
 }
 
+function getUploadContentType(fileName: string): string {
+  const extension = extname(fileName).toLowerCase();
+  if (uploadTypes[extension]) return uploadTypes[extension];
+  if (extension === ".zip") return "application/zip";
+  if (extension === ".gz" || extension === ".tgz") return "application/gzip";
+  if (extension === ".tar") return "application/x-tar";
+  if (extension === ".deb") return "application/vnd.debian.binary-package";
+  if (extension === ".pdf") return "application/pdf";
+  if (extension === ".apk") return "application/vnd.android.package-archive";
+  if (extension === ".dmg") return "application/x-apple-diskimage";
+  if (extension === ".exe") return "application/vnd.microsoft.portable-executable";
+  return "application/octet-stream";
+}
+
 function getPublicStorageUrl(
   supabase: ReturnType<typeof getSupabase>,
   path: string,
@@ -324,7 +338,7 @@ async function getAllRows(
   const rows: unknown[] = [];
   const pageSize = 500;
   for (let offset = 0; ; offset += pageSize) {
-    const query = supabase
+    let query = supabase
       .from(table)
       .select("*")
       .order(table === "projects"
@@ -333,8 +347,11 @@ async function getAllRows(
           ? "released_at"
           : "name", {
         ascending: table !== "project_changelogs",
-      })
-      .range(offset, offset + pageSize - 1);
+      });
+    if (table === "projects") {
+      query = query.order("created_at", { ascending: false });
+    }
+    query = query.range(offset, offset + pageSize - 1);
     const { data, error } = await query;
     if (error) throw error;
     rows.push(...(data ?? []));
@@ -359,9 +376,7 @@ function getFileName(value: unknown): string | null {
   const name = basename(value)
     .normalize("NFKC")
     .replace(/[^A-Za-z0-9._-]+/g, "-");
-  const extension = extname(name).toLowerCase();
-  if (!uploadTypes[extension]) return null;
-  return name;
+  return name && name !== "." && name !== ".." ? name : null;
 }
 
 function safeStoragePrefix(value: string | null): string | null {
@@ -544,7 +559,7 @@ export async function handleAdminRequest(
       respond(response, 200, {
         path: objectPath,
         publicUrl,
-        contentType: uploadTypes[extname(fileName).toLowerCase()],
+        contentType: getUploadContentType(fileName),
       });
       return;
     }
@@ -559,12 +574,7 @@ export async function handleAdminRequest(
         respond(response, 400, { error: "Invalid pending media path." });
         return;
       }
-      const extension = extname(objectPath.split("/").at(-1) ?? "").toLowerCase();
-      const contentType = uploadTypes[extension];
-      if (!contentType) {
-        respond(response, 400, { error: "Unsupported media file type." });
-        return;
-      }
+      const contentType = getUploadContentType(basename(objectPath));
 
       const fileName = basename(objectPath);
       const folder = dirname(objectPath);

@@ -19,8 +19,18 @@ create table if not exists public.projects (
   url text null,
   created_at timestamptz not null default now(),
   completed_at timestamptz null,
-  sort_order integer not null default 0
+  sort_order integer not null default 0,
+  footer_pin_order smallint null,
+  constraint projects_footer_pin_order_valid check (
+    footer_pin_order is null or (
+      footer_pin_order between 1 and 5 and visibility = 'public'
+    )
+  )
 );
+
+create unique index if not exists projects_footer_pin_order_unique
+  on public.projects (footer_pin_order)
+  where footer_pin_order is not null;
 
 create table if not exists public.project_changelogs (
   id uuid primary key default gen_random_uuid(),
@@ -30,6 +40,7 @@ create table if not exists public.project_changelogs (
   release text not null check (release in ('latest', 'pre-release', 'none')),
   description jsonb not null default '{"en": "", "zh": ""}'::jsonb,
   media jsonb not null default '[]'::jsonb,
+  assets jsonb not null default '[]'::jsonb,
   released_at timestamptz not null default now()
 );
 
@@ -193,6 +204,11 @@ begin
       coalesce(project_changelogs.media, '[]'::jsonb)
     ) as media_items(item)
     where project_id = old.id
+    union all
+    select public.project_media_object_path(asset_items.item ->> 'url')
+    from public.project_changelogs
+    cross join lateral jsonb_array_elements(coalesce(project_changelogs.assets, '[]'::jsonb)) as asset_items(item)
+    where project_id = old.id
   ) as paths
   where paths.path is not null;
 
@@ -214,9 +230,16 @@ begin
     return old;
   end if;
 
-  select array_agg(distinct public.project_media_object_path(media_items.item))
+  select array_agg(distinct paths.path)
   into object_paths
-  from jsonb_array_elements_text(coalesce(old.media, '[]'::jsonb)) as media_items(item);
+  from (
+    select public.project_media_object_path(media_items.item) as path
+    from jsonb_array_elements_text(coalesce(old.media, '[]'::jsonb)) as media_items(item)
+    union all
+    select public.project_media_object_path(asset_items.item ->> 'url') as path
+    from jsonb_array_elements(coalesce(old.assets, '[]'::jsonb)) as asset_items(item)
+  ) as paths
+  where paths.path is not null;
 
   perform public.request_project_media_cleanup(object_paths);
   return old;

@@ -3,6 +3,8 @@ import type { Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { handleAdminRequest } from "./src/server/admin-handler";
+import { handleReleaseArchiveRequest } from "./src/server/archive-handler";
+import { handleProjectPreviewRequest } from "./src/server/project-preview";
 import { handleProjectsRequest } from "./api/projects";
 
 declare const process: {
@@ -113,6 +115,116 @@ function localProjectsApiPlugin(env: Record<string, string | undefined>): Plugin
   };
 }
 
+function localProjectPreviewApiPlugin(env: Record<string, string | undefined>): Plugin {
+  return {
+    name: "local-project-preview-api",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const requestUrl = new URL(
+          request.url ?? "/",
+          `http://${request.headers.host ?? "localhost"}`,
+        );
+        if (requestUrl.pathname !== "/api/project-preview") {
+          next();
+          return;
+        }
+
+        void handleProjectPreviewRequest(
+          {
+            method: request.method,
+            url: request.url,
+            headers: {
+              host: request.headers.host,
+              "x-forwarded-host": request.headers["x-forwarded-host"],
+              "x-forwarded-proto": request.headers["x-forwarded-proto"],
+            },
+          },
+          {
+            status(code) {
+              response.statusCode = code;
+              return this;
+            },
+            setHeader(name, value) {
+              response.setHeader(name, value);
+              return this;
+            },
+            end(body) {
+              response.end(body);
+              return this;
+            },
+          },
+          env,
+        ).catch((error: unknown) => {
+          server.config.logger.error(
+            error instanceof Error ? error.message : String(error),
+          );
+          if (!response.headersSent) {
+            response.statusCode = 500;
+            response.setHeader("Content-Type", "text/plain; charset=utf-8");
+          }
+          response.end("Project preview is temporarily unavailable.");
+        });
+      });
+    },
+  };
+}
+
+function localReleaseArchivePlugin(env: Record<string, string | undefined>): Plugin {
+  return {
+    name: "local-release-archive",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const requestUrl = new URL(
+          request.url ?? "/",
+          `http://${request.headers.host ?? "localhost"}`,
+        );
+        if (!/\/archive\//.test(requestUrl.pathname)) {
+          next();
+          return;
+        }
+
+        void handleReleaseArchiveRequest(
+          {
+            method: request.method,
+            url: request.url,
+            headers: request.headers,
+          },
+          {
+            status(code) {
+              response.statusCode = code;
+              return this;
+            },
+            setHeader(name, value) {
+              response.setHeader(name, value);
+              return this;
+            },
+            end(body) {
+              if (body === undefined) response.end();
+              else response.end(Buffer.from(body));
+              return this;
+            },
+            json(body) {
+              response.setHeader("Content-Type", "application/json; charset=utf-8");
+              response.end(JSON.stringify(body));
+              return this;
+            },
+          },
+          env,
+        ).catch((error: unknown) => {
+          server.config.logger.error(
+            error instanceof Error ? error.message : String(error),
+          );
+          if (!response.headersSent) {
+            response.statusCode = 500;
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
+          }
+          response.end(JSON.stringify({ error: "Release archive is temporarily unavailable." }));
+        });
+      });
+    },
+  };
+}
+
 function localAdminApiPlugin(env: Record<string, string | undefined>): Plugin {
   return {
     name: "local-admin-api",
@@ -180,6 +292,8 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       deploymentMetadataPlugin(env),
       localProjectsApiPlugin(env),
+      localProjectPreviewApiPlugin(env),
+      localReleaseArchivePlugin(env),
       localAdminApiPlugin(env),
     ],
   };

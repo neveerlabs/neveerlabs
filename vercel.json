@@ -7,6 +7,21 @@
     }
   ],
   "rewrites": [
+    { "source": "/projects/:project/archive/public/media/:file", "destination": "/api/archive/public/media/:project/:file" },
+    { "source": "/projects/:project/archive/public/release/:version/:file", "destination": "/api/archive/release/:project/:version/:file" },
+    { "source": "/:lang/projects/:project/archive/public/release/:version/:file", "destination": "/api/archive/:lang/:project/public/release/:version/:file" },
+    { "source": "/:lang/projects/:project/archive/release/:version/:file", "destination": "/api/archive/:lang/:project/:version/:file" },
+    {
+      "source": "/:lang/projects/:project",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "[Ff]acebookexternalhit|[Ff]acebot|[Tt]witterbot|[Xx]Bot|[Ll]inked[Ii]n[Bb]ot|[Ss]lackbot|[Dd]iscordbot|[Tt]elegram[Bb]ot|[Ww]hats[Aa]pp|[Pp]interestbot|[Rr]edditbot|[Ss]kypeUriPreview|[Ll]ine/|[Tt]ikTokSpider|[Gg]ooglebot|[Bb]ingbot|[Yy]andex[Bb]ot|[Aa]pplebot|[Ss]napchat"
+        }
+      ],
+      "destination": "/api/project-preview?lang=:lang&name=:project"
+    },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }

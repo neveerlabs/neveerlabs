@@ -15,6 +15,13 @@ export interface ProjectContributor {
   url?: string | null;
 }
 
+export interface ReleaseAsset {
+  name: string;
+  url: string;
+  size?: number | null;
+  contentType?: string | null;
+}
+
 export interface ProjectChangelog {
   id: string;
   project_id: string;
@@ -24,6 +31,7 @@ export interface ProjectChangelog {
   description: LocalizedText;
   contributors?: ProjectContributor[] | null;
   media: string[];
+  assets?: ReleaseAsset[] | null;
   released_at: string;
 }
 
@@ -42,5 +50,6 @@ export interface Project {
   created_at: string;
   completed_at: string | null;
   sort_order: number;
+  footer_pin_order: number | null;
   changelogs: ProjectChangelog[];
 }

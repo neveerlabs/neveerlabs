@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import type { Language, Project, ProjectPlatform } from "../types/projects";
 import { isVideoMedia, MediaThumbnail } from "../components/MediaThumbnail";
+import { projectSlug, projectMediaPath } from "../utils/projectSlug";
+import { plainMarkdownText } from "../utils/markdownText";
 
 const platforms: Array<ProjectPlatform | "all"> = [
   "all",
@@ -78,37 +80,6 @@ function projectDescription(project: Project, language: Language): string {
   return project.description?.[language] || project.description?.en || "";
 }
 
-function plainDescriptionPreview(description: string, projectName: string): string {
-  const heading = description.match(/^[ \t]{0,3}#{1,6}[ \t]+([^\r\n]+)[ \t]*(?:\r?\n|$)/);
-  const source =
-    heading &&
-    heading[1].replace(/[*_~`]/g, "").trim() === projectName.trim()
-      ? description.slice(heading[0].length)
-      : description;
-
-  return source
-    .replace(/<(script|style|pre)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
-    .replace(/(^|\n)\s*(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, " ")
-    .replace(/<(https?:\/\/[^>\s]+)>/gi, "$1")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
-    .replace(/`+/g, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<\/?[A-Za-z][^>]*>/g, " ")
-    .replace(/^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/gm, " ")
-    .replace(/^\s*(?:[-*_]){3,}\s*$/gm, " ")
-    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
-    .replace(/^\s{0,3}>\s?/gm, "")
-    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, "")
-    .replace(/\[[ xX]\]/g, " ")
-    .replace(/\\([\\`*_{}\[\]()#+.!>~-])/g, "$1")
-    .replace(/[*_~`#|]/g, " ")
-    .replace(/\s+([,.;:!?，。！？；：])/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function ProjectCard({
   project,
   language,
@@ -118,9 +89,9 @@ function ProjectCard({
   language: Language;
   onNavigate: (name: string) => void;
 }) {
-  const href = `/${language}/projects/${encodeURIComponent(project.name)}`;
+  const href = `/${language}/projects/${encodeURIComponent(projectSlug(project.name))}`;
   const description = projectDescription(project, language);
-  const descriptionPreview = plainDescriptionPreview(description, project.name);
+  const descriptionPreview = plainMarkdownText(description, project.name);
   const hasVideoPrimaryMedia =
     Boolean(project.primary_media) && isVideoMedia(project.primary_media ?? "");
   return (
@@ -138,7 +109,10 @@ function ProjectCard({
           <div
             className={`absolute inset-0 overflow-hidden ${hasVideoPrimaryMedia ? "" : "transition-transform duration-500 group-hover:scale-[1.03]"}`}
           >
-            <MediaThumbnail className="h-full w-full" url={project.primary_media} />
+            <MediaThumbnail
+              className="h-full w-full"
+              url={projectMediaPath(project.name, project.primary_media)}
+            />
           </div>
         ) : (
           <div

@@ -15,12 +15,31 @@ import {
   Mail,
 } from "lucide-react";
 import type { Project } from "./types/projects";
+import { projectSlug, releaseVersionPath } from "./utils/projectSlug";
+import {
+  projectPreviewDescription,
+  projectPreviewImage,
+  projectPreviewTitle,
+} from "./utils/projectPreview";
 import { AdminPage } from "./pages/AdminPage";
+import { ErrorPage } from "./pages/ErrorPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
-import { ProjectDetailPage } from "./pages/ProjectDetailPage";
+import {
+  ProjectDetailPage,
+  ProjectReleaseDetailPage,
+  ProjectReleasesPage,
+} from "./pages/ProjectDetailPage";
 
 type Language = "en" | "zh";
-type Page = "home" | "about" | "projects" | "project-detail" | "blog";
+type FooterProject = Pick<Project, "id" | "name" | "footer_pin_order">;
+type Page =
+  | "home"
+  | "about"
+  | "projects"
+  | "project-detail"
+  | "project-releases"
+  | "blog"
+  | "not-found";
 type PageNavigationHandler = (
   event: MouseEvent<HTMLAnchorElement>,
   page: Page,
@@ -71,17 +90,33 @@ function getLanguageFromPathname(pathname: string): Language | null {
 
 function getPageFromPathname(pathname: string): Page {
   const segments = pathname.split("/").filter(Boolean);
-  const pageSegment = segments[1];
-  if (pageSegment === "projects" && segments.length > 2) {
-    return "project-detail";
+  const projectOffset = getLanguageFromPathname(pathname) ? 1 : 0;
+  const pageSegment = segments[projectOffset];
+  if (!pageSegment) return "home";
+  if (pageSegment === "projects") {
+    if (segments.length === projectOffset + 1) return "projects";
+    if (segments.length === projectOffset + 2) return "project-detail";
+    if (
+      segments[projectOffset + 2] === "release" &&
+      (segments.length === projectOffset + 3 ||
+        segments.length === projectOffset + 4)
+    ) {
+      return "project-releases";
+    }
+    return "not-found";
   }
-  return pageSegment === "about" || pageSegment === "projects" || pageSegment === "blog"
+  if (segments.length !== projectOffset + 1) return "not-found";
+  if (pageSegment === "404") return "not-found";
+  return pageSegment === "about" || pageSegment === "blog"
     ? pageSegment
-    : "home";
+    : "not-found";
 }
 
 function getProjectNameFromPathname(pathname: string): string | null {
-  const slug = pathname.split("/").filter(Boolean)[2];
+  const segments = pathname.split("/").filter(Boolean);
+  const projectOffset = getLanguageFromPathname(pathname) ? 1 : 0;
+  if (segments[projectOffset] !== "projects") return null;
+  const slug = segments[projectOffset + 1];
   if (!slug) return null;
   try {
     return decodeURIComponent(slug);
@@ -90,14 +125,39 @@ function getProjectNameFromPathname(pathname: string): string | null {
   }
 }
 
+function getProjectReleaseVersionFromPathname(pathname: string): string | null {
+  const segments = pathname.split("/").filter(Boolean);
+  const hasLanguage = getLanguageFromPathname(pathname) !== null;
+  const projectOffset = hasLanguage ? 1 : 0;
+  if (
+    segments[projectOffset] !== "projects" ||
+    segments[projectOffset + 2] !== "release"
+  ) return null;
+  const version = segments[projectOffset + 3];
+  if (!version) return hasLanguage ? null : "latest";
+  try {
+    return decodeURIComponent(version);
+  } catch {
+    return version;
+  }
+}
+
 function getLocalizedPath(
   language: Language,
   page: Page,
   projectName?: string | null,
+  releaseVersion?: string | null,
 ): string {
   if (page === "home") return `/${language}/`;
+  if (page === "not-found") return `/${language}/404`;
   if (page === "project-detail") {
-    return `/${language}/projects/${encodeURIComponent(projectName ?? "")}`;
+    return `/${language}/projects/${encodeURIComponent(projectSlug(projectName ?? ""))}`;
+  }
+  if (page === "project-releases") {
+    const releasesPath = `/${language}/projects/${encodeURIComponent(projectSlug(projectName ?? ""))}/release`;
+    return releaseVersion
+      ? `${releasesPath}/${releaseVersionPath(releaseVersion)}`
+      : releasesPath;
   }
   return `/${language}/${page}`;
 }
@@ -114,7 +174,8 @@ const copy = {
       "Exploring ideas, building software, and sharing technology for what comes next.",
     ],
     projectHeading: "Projects",
-    projectItems: ["Cheya App", "e-Kitabku", "Fuzzer", "Interface", "Sara", "More..."],
+    moreProjects: "More...",
+    footerProjectsError: "Unable to load projects",
     connect: "Connect",
   },
   zh: {
@@ -128,7 +189,8 @@ const copy = {
       "探索想法、构建软件，并分享面向未来的技术。",
     ],
     projectHeading: "项目",
-    projectItems: ["Cheya App", "e-Kitabku", "Fuzzer", "Interface", "Sara", "More..."],
+    moreProjects: "更多项目...",
+    footerProjectsError: "无法加载项目",
     connect: "联系",
   },
 } as const;
@@ -202,14 +264,18 @@ const pageTitles: Record<Language, Record<Page, string>> = {
     about: "About — neverlabs",
     projects: "Projects — neverlabs",
     "project-detail": "Project — neverlabs",
+    "project-releases": "Project releases — neverlabs",
     blog: "Blog — neverlabs",
+    "not-found": "Page not found — neverlabs",
   },
   zh: {
     home: "neverlabs — 个人品牌",
     about: "关于 — neverlabs",
     projects: "项目 — neverlabs",
     "project-detail": "项目 — neverlabs",
+    "project-releases": "项目版本 — neverlabs",
     blog: "博客 — neverlabs",
+    "not-found": "页面未找到 — neverlabs",
   },
 };
 
@@ -317,11 +383,7 @@ const pageCopy: Record<
     },
     blog: {
       title: "Notes from Neverlabs",
-      description: [
-        "Writing about software, ideas, experiments, and technology.",
-        "A place to share what I learn while turning ideas into useful things.",
-      ],
-      emptyState: "No posts published yet.",
+      description: ["This section is still under development."],
     },
   },
   zh: {
@@ -334,11 +396,7 @@ const pageCopy: Record<
     },
     blog: {
       title: "Neverlabs 笔记",
-      description: [
-        "分享关于软件、想法、实验和技术的记录。",
-        "记录把想法变成实用作品时的发现与思考。",
-      ],
-      emptyState: "目前还没有发布文章。",
+      description: ["此部分仍在开发中。"],
     },
   },
 };
@@ -813,7 +871,10 @@ function PageSections({
   projects,
   projectsLoading,
   projectsError,
+  releaseVersion,
   onProjectNavigate,
+  onProjectBack,
+  onReleasesBack,
   onProjectsBack,
 }: {
   language: Language;
@@ -823,11 +884,31 @@ function PageSections({
   projects: Project[];
   projectsLoading: boolean;
   projectsError: string | null;
+  releaseVersion: string | null;
   onProjectNavigate: (name: string) => void;
+  onProjectBack: () => void;
+  onReleasesBack: () => void;
   onProjectsBack: () => void;
 }) {
-  const sectionClass =
-    "mx-auto flex min-h-[calc(100vh-88px)] w-full max-w-4xl -translate-y-8 flex-col items-center justify-center px-5 py-10 text-center md:min-h-[calc(100vh-95px)] md:-translate-y-10 md:px-8 md:py-24";
+  const sectionClass = page === "blog"
+    ? "blog-page-section mx-auto flex w-full max-w-4xl flex-col items-center justify-center px-5 py-4 text-center md:px-8"
+    : "mx-auto flex min-h-[calc(100vh-88px)] w-full max-w-4xl -translate-y-8 flex-col items-center justify-center px-5 py-10 text-center md:min-h-[calc(100vh-95px)] md:-translate-y-10 md:px-8 md:py-24";
+  const isProjectContentPage =
+    page === "projects" ||
+    page === "project-detail" ||
+    page === "project-releases";
+
+  if (page === "not-found" || (isProjectContentPage && projectsError)) {
+    const kind = page === "not-found" || projectsError === "not-found"
+      ? "not-found"
+      : "load-failed";
+    return (
+      <ErrorPage
+        kind={kind}
+        language={language}
+      />
+    );
+  }
 
   if (page === "about") {
     return <AboutPage language={language} />;
@@ -838,15 +919,6 @@ function PageSections({
   }
 
   if (page === "projects") {
-    if (projectsError) {
-      return (
-        <div className="mx-auto w-full max-w-[1120px] px-4 py-16 text-sm text-red-700 md:px-8">
-          {language === "en"
-            ? "Projects could not be loaded. Please try again later."
-            : "项目加载失败，请稍后重试。"}
-        </div>
-      );
-    }
     if (projectsLoading) {
       return (
         <div aria-live="polite" className="mx-auto min-h-[50vh] w-full max-w-5xl px-5 py-20 text-sm text-[#76777c]">
@@ -875,6 +947,33 @@ function PageSections({
     );
   }
 
+  if (page === "project-releases") {
+    if (releaseVersion) {
+      return (
+        <ProjectReleaseDetailPage
+          error={projectsError}
+          language={language}
+          loading={projectsLoading}
+          onBackToProject={onProjectBack}
+          onBackToReleases={onReleasesBack}
+          project={project}
+          releaseVersion={releaseVersion}
+        />
+      );
+    }
+    return (
+      <ProjectReleasesPage
+        error={projectsError}
+        language={language}
+        loading={projectsLoading}
+        onBackToProject={onProjectBack}
+        onProjectsBack={onProjectsBack}
+        project={project}
+        releaseVersion={releaseVersion}
+      />
+    );
+  }
+
   const text = pageCopy[language][page];
 
   return (
@@ -882,13 +981,17 @@ function PageSections({
       <section aria-labelledby="page-title" className={sectionClass}>
         <h1
           id="page-title"
-          className="max-w-4xl text-4xl font-bold tracking-tight text-[#22242b] md:text-6xl"
+          className={page === "blog"
+            ? "max-w-4xl text-xl font-semibold tracking-tight text-[#22242b] md:text-2xl"
+            : "max-w-4xl text-4xl font-bold tracking-tight text-[#22242b] md:text-6xl"}
         >
           {text.title}
         </h1>
         {text.description.map((line) => (
           <p
-            className="mt-5 max-w-3xl text-lg leading-relaxed text-[#9a9ba0] md:mt-6 md:text-xl"
+            className={page === "blog"
+              ? "mt-2 max-w-3xl text-center text-sm leading-5 text-[#76777c] md:mt-3 md:text-base md:leading-6"
+              : "mt-5 max-w-3xl text-lg leading-relaxed text-[#9a9ba0] md:mt-6 md:text-xl"}
             key={line}
           >
             {line}
@@ -914,34 +1017,95 @@ function PortfolioApp() {
   const [projectName, setProjectName] = useState<string | null>(
     () => getProjectNameFromPathname(window.location.pathname),
   );
+  const [releaseVersion, setReleaseVersion] = useState<string | null>(
+    () => getProjectReleaseVersionFromPathname(window.location.pathname),
+  );
   const [projects, setProjects] = useState<Project[]>([]);
+  const [footerProjects, setFooterProjects] = useState<FooterProject[]>([]);
+  const [footerProjectsError, setFooterProjectsError] = useState(false);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const [isHeaderVisible, setIsHeaderVisible] = useState(true);
   const lastSlideDirection = useRef<number | null>(null);
-  const routeRef = useRef({ language, page: currentPage, projectName });
+  const routeRef = useRef({
+    language,
+    page: currentPage,
+    projectName,
+    releaseVersion,
+  });
   const hasLoadedProjects = useRef(false);
   const text = copy[language];
   const isChinese = language === "zh";
 
   useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/projects?footer=pinned", { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`Pinned projects API returned ${response.status}.`);
+        }
+        const data = (await response.json()) as FooterProject[];
+        if (!Array.isArray(data)) {
+          throw new Error("Pinned projects API returned an invalid response.");
+        }
+        setFooterProjects(data);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        console.error("Unable to load pinned projects:", error);
+        setFooterProjectsError(true);
+      });
+
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const isProjectPage =
+      currentPage === "project-detail" || currentPage === "project-releases";
+    const errorKind = currentPage === "not-found"
+      ? "not-found"
+      : (currentPage === "projects" || isProjectPage) && projectsError
+        ? projectsError === "not-found"
+          ? "not-found"
+          : "load-failed"
+        : null;
     const title =
-      currentPage === "project-detail" && selectedProject
-        ? `${selectedProject.name} — ${language === "en" ? "Projects" : "项目"} — neverlabs`
+      errorKind
+        ? errorKind === "not-found"
+          ? language === "en"
+            ? "Page not found — neverlabs"
+            : "页面未找到 — neverlabs"
+          : language === "en"
+            ? "Something went wrong — neverlabs"
+            : "出了点问题 — neverlabs"
+        : isProjectPage && selectedProject
+        ? currentPage === "project-releases"
+          ? `${selectedProject.name} — ${releaseVersion ? `${releaseVersion} — ` : ""}${language === "en" ? "Releases" : "版本"} — neverlabs`
+          : projectPreviewTitle(selectedProject)
         : pageTitles[language][currentPage];
     const description =
-      currentPage === "project-detail" && selectedProject
-        ? selectedProject.description?.[language] ||
-          selectedProject.description?.en ||
-          ""
+      errorKind
+        ? errorKind === "not-found"
+          ? language === "en"
+            ? "The page you’re looking for doesn’t exist or may have moved."
+            : "你访问的页面不存在，或可能已移动。"
+          : language === "en"
+            ? "We couldn’t load this page. Please try again."
+            : "页面暂时无法加载，请重试。"
+        : isProjectPage && selectedProject
+        ? currentPage === "project-detail"
+          ? projectPreviewDescription(selectedProject, language)
+          : selectedProject.description?.[language] ||
+            selectedProject.description?.en ||
+            ""
         : currentPage === "home"
           ? language === "en"
             ? "Muhammad Syalman Al Farizi — exploring ideas and engineering software, web & mobile applications, and practical tools through Neverlabs."
             : homeCopy.zh.intro
           : currentPage === "about"
             ? aboutCopy[language].narrative.join(" ")
-            : currentPage === "projects" || currentPage === "project-detail"
+            : currentPage === "projects" || isProjectPage
               ? language === "en"
                 ? "Explore projects and software experiments by Neverlabs."
                 : "探索 Neverlabs 的项目与软件实验。"
@@ -950,14 +1114,12 @@ function PortfolioApp() {
       language,
       currentPage,
       projectName,
+      releaseVersion,
     );
     const canonicalUrl = `${window.location.origin}${canonicalPath}`;
-    const projectImage =
-      currentPage === "project-detail" &&
-      selectedProject?.primary_media &&
-      !/\.(mp4|webm|mov|m4v)(?:[?#]|$)/i.test(selectedProject.primary_media)
-        ? selectedProject.primary_media
-        : null;
+    const projectImage = isProjectPage && selectedProject
+      ? projectPreviewImage(selectedProject)
+      : null;
     const imageUrl = projectImage
       ? new URL(projectImage, window.location.origin).href
       : `${window.location.origin}/images/og-preview.png`;
@@ -991,10 +1153,19 @@ function PortfolioApp() {
       }
       meta.content = content;
     }
-  }, [language, currentPage, projectName, selectedProject]);
+  }, [
+    language,
+    currentPage,
+    projectName,
+    releaseVersion,
+    selectedProject,
+    projectsError,
+  ]);
 
   useEffect(() => {
-    if (currentPage !== "projects" && currentPage !== "project-detail") {
+    const isProjectDetailPage =
+      currentPage === "project-detail" || currentPage === "project-releases";
+    if (currentPage !== "projects" && !isProjectDetailPage) {
       setProjectsLoading(false);
       setProjectsError(null);
       return;
@@ -1008,16 +1179,16 @@ function PortfolioApp() {
 
     const controller = new AbortController();
     const endpoint =
-      currentPage === "project-detail"
+      isProjectDetailPage
         ? `/api/projects?name=${encodeURIComponent(projectName ?? "")}`
         : "/api/projects";
 
     setProjectsLoading(true);
     setProjectsError(null);
-    if (currentPage === "project-detail") setSelectedProject(null);
+    if (isProjectDetailPage) setSelectedProject(null);
     void fetch(endpoint, { signal: controller.signal })
       .then(async (response) => {
-        if (response.status === 404 && currentPage === "project-detail") {
+        if (response.status === 404 && isProjectDetailPage) {
           setSelectedProject(null);
           setProjectsError("not-found");
           return;
@@ -1026,7 +1197,7 @@ function PortfolioApp() {
           throw new Error(`Projects API returned ${response.status}.`);
         }
         const data = (await response.json()) as Project | Project[];
-        if (currentPage === "project-detail") {
+        if (isProjectDetailPage) {
           setSelectedProject(data as Project);
         } else {
           setProjects(data as Project[]);
@@ -1052,10 +1223,14 @@ function PortfolioApp() {
     const initialProjectName = getProjectNameFromPathname(
       window.location.pathname,
     );
+    const initialReleaseVersion = getProjectReleaseVersionFromPathname(
+      window.location.pathname,
+    );
     const initialPath = getLocalizedPath(
       initialLanguage,
       initialPage,
       initialProjectName,
+      initialReleaseVersion,
     );
     const initialUrl = `${initialPath}${window.location.search}${window.location.hash}`;
 
@@ -1067,6 +1242,7 @@ function PortfolioApp() {
       language: initialLanguage,
       page: initialPage,
       projectName: initialProjectName,
+      releaseVersion: initialReleaseVersion,
     };
 
     const historyState = window.history.state;
@@ -1076,13 +1252,34 @@ function PortfolioApp() {
       "neverlabsRoute" in historyState;
 
     if (initialPage !== "home" && !hasAppHistoryEntry) {
-      const fallbackPage = initialPage === "project-detail" ? "projects" : "home";
-      const fallbackPath = getLocalizedPath(initialLanguage, fallbackPage);
+      const fallbackPage =
+        initialPage === "project-releases"
+          ? "project-detail"
+          : initialPage === "project-detail"
+            ? "projects"
+            : "home";
+      const fallbackPath = getLocalizedPath(
+        initialLanguage,
+        fallbackPage,
+        initialProjectName,
+      );
       window.history.replaceState(
         { neverlabsRoute: fallbackPage },
         "",
         `${fallbackPath}${window.location.search}`,
       );
+      if (initialPage === "project-releases" && initialReleaseVersion) {
+        const releasesPath = getLocalizedPath(
+          initialLanguage,
+          "project-releases",
+          initialProjectName,
+        );
+        window.history.pushState(
+          { neverlabsRoute: "project-releases" },
+          "",
+          `${releasesPath}${window.location.search}`,
+        );
+      }
       window.history.pushState(
         { neverlabsRoute: initialPage },
         "",
@@ -1129,11 +1326,19 @@ function PortfolioApp() {
       let nextProjectName = getProjectNameFromPathname(
         window.location.pathname,
       );
+      const nextReleaseVersion = getProjectReleaseVersionFromPathname(
+        window.location.pathname,
+      );
 
       if (currentRoute.page === "project-detail") {
-        nextPage = "projects";
-        nextProjectName = null;
-      } else if (currentRoute.page !== "home") {
+        if (nextPage !== "project-releases") {
+          nextPage = "projects";
+          nextProjectName = null;
+        }
+      } else if (
+        currentRoute.page !== "home" &&
+        currentRoute.page !== "project-releases"
+      ) {
         nextPage = "home";
         nextProjectName = null;
       }
@@ -1142,6 +1347,7 @@ function PortfolioApp() {
         nextLanguage,
         nextPage,
         nextProjectName,
+        nextReleaseVersion,
       );
       if (window.location.pathname !== canonicalPath) {
         window.history.replaceState(
@@ -1155,15 +1361,21 @@ function PortfolioApp() {
         language: nextLanguage,
         page: nextPage,
         projectName: nextProjectName,
+        releaseVersion: nextReleaseVersion,
       };
       flushSync(() => {
         setLanguage(nextLanguage);
         setCurrentPage(nextPage);
         setProjectName(nextProjectName);
+        setReleaseVersion(nextReleaseVersion);
         setIsHeaderVisible(true);
       });
 
-      if (currentRoute.page !== "project-detail" && nextPage === "home") {
+      if (
+        currentRoute.page !== "project-detail" &&
+        currentRoute.page !== "project-releases" &&
+        nextPage === "home"
+      ) {
         window.scrollTo(0, 0);
       }
     };
@@ -1197,11 +1409,13 @@ function PortfolioApp() {
     nextLanguage: Language,
     nextPage: Page,
     nextProjectName: string | null = null,
+    nextReleaseVersion: string | null = null,
   ) => {
     if (
       nextLanguage === language &&
       nextPage === currentPage &&
-      nextProjectName === projectName
+      nextProjectName === projectName &&
+      nextReleaseVersion === releaseVersion
     ) {
       setIsHeaderVisible(true);
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1213,18 +1427,21 @@ function PortfolioApp() {
         nextLanguage,
         nextPage,
         nextProjectName,
+        nextReleaseVersion,
       )}${window.location.search}`;
       window.history.pushState({ neverlabsRoute: nextPage }, "", path);
       routeRef.current = {
         language: nextLanguage,
         page: nextPage,
         projectName: nextProjectName,
+        releaseVersion: nextReleaseVersion,
       };
 
       flushSync(() => {
         setLanguage(nextLanguage);
         setCurrentPage(nextPage);
         setProjectName(nextProjectName);
+        setReleaseVersion(nextReleaseVersion);
         setIsHeaderVisible(true);
       });
 
@@ -1297,6 +1514,8 @@ function PortfolioApp() {
     isChinese && "page-zh",
     currentPage === "projects" && "page-projects",
     currentPage === "about" && "page-about",
+    currentPage === "blog" && "page-blog",
+    currentPage === "not-found" && "page-error",
   ]
     .filter(Boolean)
     .join(" ");
@@ -1329,7 +1548,9 @@ function PortfolioApp() {
           <a
             href={projectsUrl}
             aria-current={
-              currentPage === "projects" || currentPage === "project-detail"
+              currentPage === "projects" ||
+              currentPage === "project-detail" ||
+              currentPage === "project-releases"
                 ? "page"
                 : undefined
             }
@@ -1354,7 +1575,9 @@ function PortfolioApp() {
             <button
               className={isChinese ? "language-option active" : "language-option"}
               type="button"
-              onClick={() => beginNavigation("zh", currentPage, projectName)}
+              onClick={() =>
+                beginNavigation("zh", currentPage, projectName, releaseVersion)
+              }
               aria-pressed={isChinese}
             >
               中文
@@ -1362,7 +1585,9 @@ function PortfolioApp() {
             <button
               className={!isChinese ? "language-option active" : "language-option"}
               type="button"
-              onClick={() => beginNavigation("en", currentPage, projectName)}
+              onClick={() =>
+                beginNavigation("en", currentPage, projectName, releaseVersion)
+              }
               aria-pressed={!isChinese}
             >
               EN
@@ -1379,8 +1604,15 @@ function PortfolioApp() {
         projects={projects}
         projectsLoading={projectsLoading}
         projectsError={projectsError}
+        releaseVersion={releaseVersion}
         onProjectNavigate={(name) =>
           beginNavigation(language, "project-detail", name)
+        }
+        onProjectBack={() =>
+          beginNavigation(language, "project-detail", projectName)
+        }
+        onReleasesBack={() =>
+          beginNavigation(language, "project-releases", projectName)
         }
         onProjectsBack={() => beginNavigation(language, "projects")}
       />
@@ -1413,11 +1645,25 @@ function PortfolioApp() {
 
           <nav className="footer-column changelog-column" aria-label={text.projectHeading}>
             <h2>{text.projectHeading}</h2>
-            {text.projectItems.map((item) => (
-              <span className="footer-link" key={item}>
-                {item}
-              </span>
+            {footerProjectsError ? (
+              <span className="footer-link">{text.footerProjectsError}</span>
+            ) : footerProjects.map((project) => (
+              <a
+                className="footer-link"
+                href={getLocalizedPath(language, "project-detail", project.name)}
+                key={project.id}
+                onClick={(event) => handleNavigationClick(event, "project-detail", project.name)}
+              >
+                {project.name}
+              </a>
             ))}
+            <a
+              className="footer-link"
+              href={getLocalizedPath(language, "projects")}
+              onClick={(event) => handleNavigationClick(event, "projects")}
+            >
+              {text.moreProjects}
+            </a>
           </nav>
 
           <nav className="footer-column legal-column" aria-label={text.connect}>

@@ -6,7 +6,12 @@ Dokumen ini menjelaskan cara menyiapkan Supabase, mengisi proyek melalui Table E
 
 Untuk **project Supabase baru**, jalankan `schema.sql`, lalu `commit_manager.sql` di SQL Editor. `schema.sql` menyiapkan tabel `projects` dan `project_changelogs`, bucket publik `project-media`, pemicu penghapusan media, dan tabel privat `cache` untuk pencatatan aktivitas serta keepalive database. File media bisa dibaca lewat URL publik, tetapi tidak ada policy yang mengizinkan client publik me-list isi bucket. Ekstensi `pg_net` dan schema `vault` juga disiapkan. `commit_manager.sql` memasang fungsi commit atomik yang hanya dapat dipanggil dengan role `service_role`.
 
-Untuk **database yang sudah digunakan**, jangan jalankan file setup ini secara otomatis. Jalankan migrasi yang belum diterapkan di SQL Editor sesuai urutan nama file: `migrations/20261126190000_normalize_contributors.sql`, `migrations/20261127130000_remove_public_project_media_listing_policy.sql`, lalu `migrations/20261127142000_add_database_keepalive.sql`. Migrasi penghapusan policy menutup listing publik bucket `project-media`; status bucket dan akses file lewat URL publik tidak berubah.
+Untuk **database yang sudah digunakan**, jangan jalankan file setup ini secara otomatis. Jalankan migrasi yang belum diterapkan di SQL Editor sesuai urutan nama file: `migrations/20261126190000_normalize_contributors.sql`, `migrations/20261127130000_remove_public_project_media_listing_policy.sql`, `migrations/20261127142000_add_database_keepalive.sql`, `migrations/20261129190000_add_release_assets.sql`, lalu `migrations/20261129200000_add_footer_project_pins.sql`. Migrasi penghapusan policy menutup listing publik bucket `project-media`; status bucket dan akses file lewat URL publik tidak berubah.
+
+Untuk release dengan file unduhan dan pin proyek di footer:
+1. Migrasi `migrations/20261129190000_add_release_assets.sql` menambahkan kolom JSON `assets` pada `project_changelogs` dan menyertakan asset dalam pembersihan media saat project atau release dihapus.
+2. Migrasi `migrations/20261129200000_add_footer_project_pins.sql` menambahkan kolom urutan pin footer; database membatasi pin hingga lima project publik.
+3. Jalankan ulang seluruh `commit_manager.sql` setelah migrasi agar fungsi atomik `apply_projects_commit` menyimpan dan memperbarui kolom `assets` serta urutan pin footer.
 
 Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan pembacaan melalui API server. Vercel Cron memeriksa status harian; setelah 5 hari tanpa aktivitas nyata, fungsi membuat lalu langsung menghapus baris pulse di `public.cache`, sambil menyimpan waktu keepalive terakhir. Atur `CRON_SECRET` di environment **Production** Vercel agar endpoint terjadwal dapat diautentikasi. Ini adalah mekanisme best-effort, bukan jaminan dari Supabase bahwa project tidak akan dipause.
 
@@ -31,6 +36,7 @@ Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan 
 | `created_at` | Gunakan nilai bawaan waktu sekarang. Jika Table Editor meminta nilai, isi tanggal dan waktu saat ini. |
 | `completed_at` | Opsional. Kosongkan jika proyek masih berjalan atau tanggal selesai tidak diketahui. |
 | `sort_order` | Gunakan nilai bawaan `0`; angka lebih kecil tampil lebih dahulu. |
+| `footer_pin_order` | Biarkan kosong untuk tidak menyematkan proyek. Pengaturan pin tersedia lewat tombol **Pin/Unpin** di editor admin dan dibatasi maksimal lima proyek publik. |
 
 Di Table Editor, kolom `framework` dan `keyword` bertipe `_text`; gunakan format array JSON seperti `["React","TypeScript"]`, bukan `React, TypeScript` atau `{React}`. Untuk kolom JSON, `NULL` huruf besar bukan JSON yang valid: biarkan kolom kosong atau gunakan `null` huruf kecil. Untuk `contributors` tanpa data, gunakan `[]`; setiap item hanya menyimpan `name` dan `url` opsional.
 
@@ -49,6 +55,7 @@ Di **Table Editor → `public.project_changelogs` → Add new row**, isi:
 - `description`: JSON bilingual; isi mendukung Markdown/GFM dan HTML yang disanitasi. Markdown image muncul sesuai posisi di source, sedangkan HTML/CSS inline dapat mengatur posisi dan ukuran media.
 - `contributors`: array JSON, misalnya `[{"name":"Nama","url":"https://example.com"}]`, atau `[]`. URL opsional.
 - Media changelog terpisah tidak digunakan. Untuk menampilkan gambar/video, sisipkan URL media pada `description` dengan Markdown atau HTML; jangan mengisi kolom `media` legacy jika masih ada di database.
+- `assets`: array JSON untuk file unduhan rilis, contoh `[{"name":"neverlabs-linux.zip","url":"https://.../neverlabs-linux.zip","size":1048576,"contentType":"application/zip"}]`. File dapat berupa ZIP, TAR.GZ, DEB, atau format lain.
 - `released_at`: gunakan waktu bawaan.
 
 Contoh media rata tengah dengan ukuran yang diatur dari deskripsi:
@@ -123,6 +130,10 @@ Jalankan Vite dari folder utama dan buka `http://127.0.0.1:5173/admin/`. Passwor
 Untuk Vercel, tambahkan `ADMIN_PASSWORD` dan (disarankan) `ADMIN_SESSION_SECRET` di **Project → Settings → Environment Variables**, lalu deploy ulang. Jangan memasukkan kedua nilai tersebut ke variabel `VITE_*`.
 
 Pilih tabel dari sidebar, cari atau pilih baris dari daftar, lalu lihat detail, edit, buat, atau antrekan penghapusan. Perubahan tetap lokal sampai tombol **Commit changes**; satu pemanggilan `apply_projects_commit` menerapkan semua perubahan baris dalam satu transaksi database.
+
+Urutan proyek bisa diubah dengan menyeret baris proyek ke posisi baru di daftar **Projects** pada sidebar. Perubahan urutan ikut diantrekan dan baru diterapkan setelah **Commit changes**.
+
+Di editor proyek, tombol **Pin** menyematkan proyek publik ke kolom Projects pada footer; **Unpin** melepasnya. Maksimal lima proyek dapat disematkan, dan perubahan baru tampil setelah **Commit changes**.
 
 Pemilih media dapat memilih file yang sudah ada atau menyiapkan unggahan baru. URL file baru langsung tersedia untuk disalin ke deskripsi, tetapi file diunggah paralel (maksimal tiga sekaligus) hanya saat commit. File dikirim langsung ke Supabase menggunakan signed upload URL; service-role key tetap di server. Jika commit database gagal, file yang sudah diunggah akan dibersihkan. Jika hasil transaksi tidak dapat dipastikan karena koneksi terputus, periksa data Supabase sebelum mencoba commit ulang.
 

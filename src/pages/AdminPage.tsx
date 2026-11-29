@@ -7,6 +7,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowDownToLine,
   ArrowUpRight,
@@ -17,6 +18,7 @@ import {
   CloudUpload,
   Code2,
   Copy,
+  File as FileIcon,
   FileImage,
   Folder,
   FolderKanban,
@@ -44,6 +46,7 @@ import type {
 } from "../types/projects";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { isVideoMedia } from "../components/MediaThumbnail";
+import { projectMediaPath } from "../utils/projectSlug";
 import "./AdminPage.css";
 
 type TableName = "projects" | "project_changelogs" | "contributors";
@@ -188,6 +191,17 @@ function projectAttachedStoragePaths(
   ]);
 }
 
+function projectHasAttachedMediaFile(
+  project: Pick<ProjectRow, "primary_media" | "media">,
+  targetPath: string,
+): boolean {
+  const targetName = targetPath.split("/").at(-1);
+  return [project.primary_media, ...(project.media ?? [])].some((url) => {
+    const path = storageObjectPath(url);
+    return path === targetPath || Boolean(targetName && path?.split("/").at(-1) === targetName);
+  });
+}
+
 function projectStoragePaths(
   project: Pick<ProjectRow, "primary_media" | "media" | "description">,
 ): Set<string> {
@@ -200,26 +214,30 @@ function projectStoragePaths(
 function projectUsesStorageMedia(
   project: Pick<ProjectRow, "primary_media" | "media" | "description"> & { id?: string },
   path: string,
-  changelogs: Array<Pick<ProjectChangelog, "project_id" | "description">> = [],
+  changelogs: Array<Pick<ProjectChangelog, "project_id" | "description" | "assets">> = [],
 ): boolean {
   return projectStoragePaths(project).has(path) || (
     Boolean(project.id) &&
     changelogs.some(
       (changelog) =>
         changelog.project_id === project.id &&
-        localizedStoragePaths(changelog.description).has(path),
+        (localizedStoragePaths(changelog.description).has(path) ||
+          (changelog.assets ?? []).some((asset) => storageObjectPath(asset.url) === path)),
     )
   );
 }
 
 function allProjectStoragePaths(
   projects: Array<Pick<ProjectRow, "primary_media" | "media" | "description">>,
-  changelogs: Array<Pick<ProjectChangelog, "description">>,
+  changelogs: Array<Pick<ProjectChangelog, "description" | "assets">>,
 ): Set<string> {
   return new Set([
     ...projects.flatMap((project) => [...projectStoragePaths(project)]),
     ...changelogs.flatMap((changelog) => [
       ...localizedStoragePaths(changelog.description),
+      ...new Set((changelog.assets ?? []).map((asset) => storageObjectPath(asset.url)).filter(
+        (path): path is string => path !== null,
+      )),
     ]),
   ]);
 }
@@ -227,8 +245,8 @@ function allProjectStoragePaths(
 function removedProjectStoragePaths(
   beforeProjects: Array<Pick<ProjectRow, "primary_media" | "media" | "description">>,
   afterProjects: Array<Pick<ProjectRow, "primary_media" | "media" | "description">>,
-  beforeChangelogs: Array<Pick<ProjectChangelog, "description">>,
-  afterChangelogs: Array<Pick<ProjectChangelog, "description">>,
+  beforeChangelogs: Array<Pick<ProjectChangelog, "description" | "assets">>,
+  afterChangelogs: Array<Pick<ProjectChangelog, "description" | "assets">>,
 ): Set<string> {
   const remaining = allProjectStoragePaths(afterProjects, afterChangelogs);
   return new Set(
@@ -282,6 +300,22 @@ type StorageMediaFile = MediaItem & {
   type: "file";
   publicUrl: string;
 };
+
+function isPreviewableMedia(item: StorageMediaFile): boolean {
+  return Boolean(
+    item.contentType?.startsWith("image/") ||
+    item.contentType?.startsWith("video/") ||
+    /\.(?:avif|gif|jpe?g|png|webp|mp4|m4v|mov|webm)$/i.test(item.name),
+  );
+}
+
+function isVideoMediaFile(item: StorageMediaFile): boolean {
+  return Boolean(
+    item.contentType?.startsWith("video/") ||
+    isVideoMedia(item.publicUrl) ||
+    /\.(?:mp4|m4v|mov|webm)$/i.test(item.name),
+  );
+}
 
 type AdminRequestOptions = Omit<RequestInit, "body"> & { body?: unknown };
 
@@ -366,6 +400,22 @@ function mediaUrl(value: string, pendingUploads: Map<string, PendingUpload>): st
   return pendingUploads.get(value)?.publicUrl ?? value;
 }
 
+function copyableProjectMediaUrl(
+  value: string,
+  projectName: string,
+  isPublic: boolean,
+  pendingUploads: Map<string, PendingUpload>,
+): string {
+  const rawUrl = mediaUrl(value, pendingUploads);
+  return isPublic && projectName.trim()
+    ? new URL(projectMediaPath(projectName, rawUrl), window.location.origin).toString()
+    : rawUrl;
+}
+
+function publicProjectMediaUrl(projectName: string, value: string): string {
+  return new URL(projectMediaPath(projectName, value), window.location.origin).toString();
+}
+
 function referenceFromInput(
   value: string,
   pendingUploads: Map<string, PendingUpload>,
@@ -402,6 +452,7 @@ function projectDraft(record?: ProjectRow): ProjectDraft {
         created_at: new Date().toISOString(),
         completed_at: null,
         sort_order: 0,
+        footer_pin_order: null,
       };
 }
 
@@ -412,6 +463,7 @@ function changelogDraft(record?: ProjectChangelog): ChangelogDraft {
         description: { ...record.description },
         contributors: record.contributors,
         media: [...(record.media ?? [])],
+        assets: [...(record.assets ?? [])],
       }
     : {
         id: createUuid(),
@@ -422,6 +474,7 @@ function changelogDraft(record?: ProjectChangelog): ChangelogDraft {
         description: { en: "", zh: "" },
         contributors: [],
         media: [],
+        assets: [],
         released_at: new Date().toISOString(),
       };
 }
@@ -509,18 +562,43 @@ async function copyMediaUrl(value: string): Promise<void> {
   await navigator.clipboard.writeText(value);
 }
 
+function useCopiedItem<TKey>() {
+  const [copiedItem, setCopiedItem] = useState<TKey | null>(null);
+  const timeout = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timeout.current !== null) window.clearTimeout(timeout.current);
+  }, []);
+
+  const markCopied = (item: TKey) => {
+    setCopiedItem(item);
+    if (timeout.current !== null) window.clearTimeout(timeout.current);
+    timeout.current = window.setTimeout(() => {
+      setCopiedItem((current) => current === item ? null : current);
+      timeout.current = null;
+    }, 1200);
+  };
+
+  return { copiedItem, markCopied };
+}
+
 function Field({
   label,
   children,
   hint,
+  required = false,
 }: {
   label: string;
   children: ReactNode;
   hint?: string;
+  required?: boolean;
 }) {
   return (
     <label className="admin-field">
-      <span className="admin-field-label">{label}</span>
+      <span className="admin-field-label">
+        {label}
+        {required && <span aria-hidden="true"> *</span>}
+      </span>
       {children}
       {hint && <span className="admin-field-hint">{hint}</span>}
     </label>
@@ -555,15 +633,20 @@ function useDismissOnOutsideClick<T extends HTMLElement>(
 function ContributorPicker({
   selected,
   options,
+  allOptions,
+  required = false,
   onChange,
   onCreate,
 }: {
   selected: ProjectContributor[];
   options: ProjectContributor[];
+  allOptions?: ProjectContributor[];
+  required?: boolean;
   onChange: (contributors: ProjectContributor[]) => void;
   onCreate: (name: string, url: string | null) => ProjectContributor;
 }) {
   const [open, setOpen] = useState(false);
+  const [showAllOptions, setShowAllOptions] = useState(false);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -571,6 +654,9 @@ function ContributorPicker({
   const pickerRef = useRef<HTMLDivElement>(null);
 
   useDismissOnOutsideClick(pickerRef, open, () => setOpen(false));
+
+  const displayedOptions =
+    allOptions && showAllOptions ? allOptions : options;
 
   const toggle = (contributor: ProjectContributor) => {
     const alreadySelected = selected.some((item) => item.id === contributor.id);
@@ -610,11 +696,19 @@ function ContributorPicker({
           aria-controls="admin-contributor-picker-menu"
           aria-expanded={open}
           aria-label={`Contributors${selected.length ? `, ${selected.length} selected` : ""}`}
+          aria-required={required || undefined}
           className="admin-contributor-picker-trigger"
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => {
+            if (open) {
+              setOpen(false);
+            } else {
+              setShowAllOptions(false);
+              setOpen(true);
+            }
+          }}
           type="button"
         >
-          <span>Contributors</span>
+          <span>Contributors{required ? " *" : ""}</span>
           {selected.length > 0 && (
             <span className="admin-contributor-selected-count">{selected.length} selected</span>
           )}
@@ -626,7 +720,7 @@ function ContributorPicker({
             id="admin-contributor-picker-menu"
           >
             <div aria-label="Select contributors" className="admin-contributor-options" role="group">
-              {options.length ? options.map((contributor) => {
+              {displayedOptions.length ? displayedOptions.map((contributor) => {
                 const isSelected = selected.some((item) => item.id === contributor.id);
                 return (
                   <label className="admin-contributor-option" key={contributor.id}>
@@ -677,19 +771,42 @@ function ContributorPicker({
                   </button>
                 </div>
               </form>
-            ) : (
+            ) : allOptions && !showAllOptions ? (
               <button
                 className="admin-contributor-add-option"
-                onClick={() => setCreating(true)}
+                onClick={() => setShowAllOptions(true)}
                 type="button"
               >
-                <Plus size={14} /> Add new contributor
+                <Users size={14} /> Use other contributors
               </button>
+            ) : (
+              <>
+                {allOptions && showAllOptions && (
+                  <button
+                    className="admin-contributor-add-option"
+                    onClick={() => setShowAllOptions(false)}
+                    type="button"
+                  >
+                    Use project contributors
+                  </button>
+                )}
+                <button
+                  className="admin-contributor-add-option"
+                  onClick={() => setCreating(true)}
+                  type="button"
+                >
+                  <Plus size={14} /> Add new contributor
+                </button>
+              </>
             )}
           </div>
         )}
       </div>
-      <span className="admin-field-hint">Select from the shared contributor list.</span>
+      <span className="admin-field-hint">
+        {required
+          ? "At least one contributor is required for a new project."
+          : "Select from the shared contributor list."}
+      </span>
     </div>
   );
 }
@@ -698,13 +815,20 @@ function MediaPreview({
   value,
   pendingUploads,
   contentType,
+  projectName,
+  isPublic,
 }: {
   value: string;
   pendingUploads: Map<string, PendingUpload>;
   contentType?: string | null;
+  projectName?: string;
+  isPublic?: boolean;
 }) {
   const pending = isPendingReference(value) ? pendingUploads.get(value) : undefined;
-  const url = mediaUrl(value, pendingUploads);
+  const rawUrl = mediaUrl(value, pendingUploads);
+  const url = !pending && isPublic && projectName?.trim()
+    ? publicProjectMediaUrl(projectName, rawUrl)
+    : rawUrl;
   const safeUrl = safeHttpUrl(url);
   const [localUrl, setLocalUrl] = useState<string | null>(null);
 
@@ -792,12 +916,16 @@ function MarkdownEditor({
 function MediaListEditor({
   label,
   value,
+  projectName,
+  isPublic,
   pendingUploads,
   onChange,
   onBrowse,
 }: {
   label: string;
   value: string[];
+  projectName: string;
+  isPublic: boolean;
   pendingUploads: Map<string, PendingUpload>;
   onChange: (value: string[]) => void;
   onBrowse: (onPick: (reference: string) => void) => void;
@@ -806,6 +934,7 @@ function MediaListEditor({
   const [urlEditorOpen, setUrlEditorOpen] = useState(false);
   const [removeIndex, setRemoveIndex] = useState<number | null>(null);
   const [copyMessage, setCopyMessage] = useState("");
+  const { copiedItem: copiedIndex, markCopied } = useCopiedItem<number>();
   const mediaEditorRef = useRef<HTMLDivElement>(null);
 
   useDismissOnOutsideClick(
@@ -846,19 +975,27 @@ function MediaListEditor({
         <div className="admin-media-editor-grid">
           {value.map((item, index) => (
             <div className="admin-media-card" key={`${item}-${index}`}>
-              <MediaPreview pendingUploads={pendingUploads} value={item} />
+              <MediaPreview
+                isPublic={isPublic}
+                pendingUploads={pendingUploads}
+                projectName={projectName}
+                value={item}
+              />
               <div className="admin-media-card-actions">
                 <button
-                  aria-label="Copy media URL"
+                  aria-label={copiedIndex === index ? "Media URL copied" : "Copy media URL"}
                   onClick={() => {
-                    void copyMediaUrl(mediaUrl(item, pendingUploads))
-                      .then(() => setCopyMessage("URL copied."))
-                      .catch(() => setCopyMessage("Unable to copy the URL."));
+                    void copyMediaUrl(copyableProjectMediaUrl(item, projectName, isPublic, pendingUploads))
+                      .then(() => {
+                        setCopyMessage("URL copied");
+                        markCopied(index);
+                      })
+                      .catch(() => setCopyMessage("Unable to copy the URL"));
                   }}
-                  title="Copy URL"
+                  title={copiedIndex === index ? "URL copied" : "Copy URL"}
                   type="button"
                 >
-                  <Copy size={14} />
+                  {copiedIndex === index ? <Check size={14} /> : <Copy size={14} />}
                 </button>
                 <button
                   aria-label="Remove media"
@@ -946,12 +1083,16 @@ function MediaListEditor({
 function SingleMediaEditor({
   label,
   value,
+  projectName,
+  isPublic,
   pendingUploads,
   onChange,
   onBrowse,
 }: {
   label: string;
   value: string | null;
+  projectName: string;
+  isPublic: boolean;
   pendingUploads: Map<string, PendingUpload>;
   onChange: (value: string | null) => void;
   onBrowse: (onPick: (reference: string) => void) => void;
@@ -960,6 +1101,7 @@ function SingleMediaEditor({
   const [urlInput, setUrlInput] = useState("");
   const [removeConfirm, setRemoveConfirm] = useState(false);
   const [copyMessage, setCopyMessage] = useState("");
+  const { copiedItem: copiedValue, markCopied } = useCopiedItem<string>();
   const mediaEditorRef = useRef<HTMLDivElement>(null);
 
   useDismissOnOutsideClick(
@@ -999,19 +1141,27 @@ function SingleMediaEditor({
         <div className="admin-media-single-preview">
         {value ? (
           <div className="admin-media-card">
-            <MediaPreview pendingUploads={pendingUploads} value={value} />
+            <MediaPreview
+              isPublic={isPublic}
+              pendingUploads={pendingUploads}
+              projectName={projectName}
+              value={value}
+            />
             <div className="admin-media-card-actions">
               <button
-                aria-label="Copy media URL"
+                aria-label={copiedValue === value ? "Media URL copied" : "Copy media URL"}
                 onClick={() => {
-                  void copyMediaUrl(mediaUrl(value, pendingUploads))
-                    .then(() => setCopyMessage("URL copied."))
-                    .catch(() => setCopyMessage("Unable to copy the URL."));
+                  void copyMediaUrl(copyableProjectMediaUrl(value, projectName, isPublic, pendingUploads))
+                    .then(() => {
+                      setCopyMessage("URL copied");
+                      markCopied(value);
+                    })
+                    .catch(() => setCopyMessage("Unable to copy the URL"));
                 }}
-                title="Copy URL"
+                title={copiedValue === value ? "URL copied" : "Copy URL"}
                 type="button"
               >
-                <Copy size={14} />
+                {copiedValue === value ? <Check size={14} /> : <Copy size={14} />}
               </button>
               <button aria-label="Remove media" onClick={() => setRemoveConfirm(true)} title="Remove media" type="button">
                 <Trash2 size={14} />
@@ -1088,6 +1238,7 @@ function ProjectEditor({
   initial,
   isNew,
   pendingUploads,
+  projects,
   contributors,
   onChange,
   onBrowseMedia,
@@ -1096,6 +1247,7 @@ function ProjectEditor({
   initial: ProjectDraft;
   isNew: boolean;
   pendingUploads: Map<string, PendingUpload>;
+  projects: ProjectRow[];
   contributors: ProjectContributor[];
   onChange: (record: ProjectDraft) => void;
   onBrowseMedia: (onPick: (reference: string) => void) => void;
@@ -1109,6 +1261,23 @@ function ProjectEditor({
   };
   const updateDescription = (language: Language, value: string) =>
     update({ description: { ...record.description, [language]: value } });
+  const pinnedOrders = new Set(
+    projects
+      .filter((project) => project.id !== record.id)
+      .map((project) => project.footer_pin_order)
+      .filter((order): order is number => order !== null),
+  );
+  const availablePinOrder = [1, 2, 3, 4, 5].find(
+    (order) => !pinnedOrders.has(order),
+  );
+  const isPinned = record.footer_pin_order !== null;
+  const pinHint = isPinned
+    ? `Pinned in footer (position ${record.footer_pin_order} of 5).`
+    : record.visibility !== "public"
+      ? "Only public projects can be pinned."
+      : availablePinOrder === undefined
+        ? "The footer already has 5 pinned projects."
+        : "Pin this project in the footer.";
 
   return (
     <div className="admin-editor">
@@ -1119,12 +1288,32 @@ function ProjectEditor({
             <input className="admin-input" value={record.name} onChange={(event) => update({ name: event.target.value })} autoFocus />
           </Field>
           <Field label="Visibility">
-            <select className="admin-input" value={record.visibility ?? ""} onChange={(event) => update({ visibility: (event.target.value || null) as ProjectDraft["visibility"] })}>
+            <select className="admin-input" value={record.visibility ?? ""} onChange={(event) => {
+              const visibility = (event.target.value || null) as ProjectDraft["visibility"];
+              update({
+                visibility,
+                footer_pin_order: visibility === "public" ? record.footer_pin_order : null,
+              });
+            }}>
               <option value="private">Private</option>
               <option value="public">Public</option>
               <option value="">Unset</option>
             </select>
           </Field>
+          <div className="admin-field">
+            <span className="admin-field-label">Footer project</span>
+            <button
+              className="admin-button admin-button-quiet admin-footer-pin-button"
+              disabled={!isPinned && (record.visibility !== "public" || availablePinOrder === undefined)}
+              onClick={() => update({
+                footer_pin_order: isPinned ? null : availablePinOrder ?? null,
+              })}
+              type="button"
+            >
+              {isPinned ? "Unpin" : "Pin"}
+            </button>
+            <span className="admin-field-hint">{pinHint}</span>
+          </div>
           <Field label="Platform">
             <select className="admin-input" value={record.platform ?? ""} onChange={(event) => update({ platform: (event.target.value || null) as ProjectPlatform | null })}>
               <option value="">Unset</option>
@@ -1140,9 +1329,6 @@ function ProjectEditor({
           <Field label="Keywords" hint="Comma-separated">
             <input className="admin-input" value={record.keyword?.join(", ") ?? ""} onChange={(event) => update({ keyword: event.target.value.split(",").map((item) => item.trim()).filter(Boolean) })} />
           </Field>
-          <Field label="Sort order">
-            <input className="admin-input admin-sort-order" type="number" step="1" value={record.sort_order} onChange={(event) => update({ sort_order: Number(event.target.value) })} />
-          </Field>
           <Field label="Created at">
             <input className="admin-input" type="datetime-local" value={formatDateTimeInput(record.created_at)} onChange={(event) => update({ created_at: parseDateTimeInput(event.target.value) ?? record.created_at })} />
           </Field>
@@ -1152,6 +1338,7 @@ function ProjectEditor({
           <ContributorPicker
             selected={record.contributors ?? []}
             options={contributors}
+            required={isNew}
             onChange={(selected) => update({ contributors: selected })}
             onCreate={onCreateContributor}
           />
@@ -1166,6 +1353,8 @@ function ProjectEditor({
         <SingleMediaEditor
           label="Primary media"
           value={record.primary_media}
+          projectName={record.name}
+          isPublic={record.visibility === "public"}
           pendingUploads={pendingUploads}
           onChange={(primary_media) => update({ primary_media })}
           onBrowse={onBrowseMedia}
@@ -1173,6 +1362,8 @@ function ProjectEditor({
         <MediaListEditor
           label="Additional media"
           value={record.media}
+          projectName={record.name}
+          isPublic={record.visibility === "public"}
           pendingUploads={pendingUploads}
           onChange={(media) => update({ media })}
           onBrowse={onBrowseMedia}
@@ -1187,18 +1378,31 @@ function ChangelogEditor({
   initial,
   isNew,
   projects,
+  changelogs,
   contributors,
   onChange,
   onCreateContributor,
+  onQueueAssets,
 }: {
   initial: ChangelogDraft;
   isNew: boolean;
   projects: ProjectRow[];
+  changelogs: ProjectChangelog[];
   contributors: ProjectContributor[];
   onChange: (record: ChangelogDraft) => void;
   onCreateContributor: (name: string, url: string | null) => ProjectContributor;
+  onQueueAssets: (files: FileList) => Promise<Array<{
+    reference: string;
+    name: string;
+    size: number;
+    contentType: string;
+  }>>;
 }) {
   const [record, setRecord] = useState<ChangelogDraft>(() => structuredClone(initial));
+  const [versionPickerOpen, setVersionPickerOpen] = useState(false);
+  const [creatingVersion, setCreatingVersion] = useState(false);
+  const [newVersion, setNewVersion] = useState("");
+  const versionPickerRef = useRef<HTMLDivElement>(null);
   const update = (patch: Partial<ChangelogDraft>) => {
     const next = { ...record, ...patch };
     setRecord(next);
@@ -1206,6 +1410,36 @@ function ChangelogEditor({
   };
   const updateDescription = (language: Language, value: string) =>
     update({ description: { ...record.description, [language]: value } });
+  useDismissOnOutsideClick(versionPickerRef, versionPickerOpen, () =>
+    setVersionPickerOpen(false),
+  );
+  const existingVersions = Array.from(new Set([
+    ...changelogs
+      .filter((changelog) => changelog.project_id === record.project_id)
+      .sort((first, second) =>
+        new Date(second.released_at).getTime() - new Date(first.released_at).getTime(),
+      )
+      .map((changelog) => changelog.version.trim()),
+    record.version.trim(),
+  ].filter(Boolean)));
+  const versionUsedByAnotherRelease = (version: string) =>
+    changelogs.some(
+      (changelog) =>
+        changelog.project_id === record.project_id &&
+        changelog.version.trim() === version &&
+        changelog.id !== record.id,
+    );
+  const createVersion = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const version = newVersion.trim();
+    if (!version || versionUsedByAnotherRelease(version)) return;
+    update({ version });
+    setNewVersion("");
+    setCreatingVersion(false);
+    setVersionPickerOpen(false);
+  };
+  const projectContributors =
+    projects.find((project) => project.id === record.project_id)?.contributors ?? [];
 
   return (
     <div className="admin-editor">
@@ -1220,24 +1454,173 @@ function ChangelogEditor({
               {releaseValues.map((release) => <option key={release} value={release}>{release}</option>)}
             </select>
           </Field>
-          <Field label="Title">
-            <input className="admin-input" value={record.title} onChange={(event) => update({ title: event.target.value })} autoFocus />
+          <Field label="Title" required>
+            <input className="admin-input" value={record.title} onChange={(event) => update({ title: event.target.value })} autoFocus required />
           </Field>
-          <Field label="Version">
-            <input className="admin-input" value={record.version} onChange={(event) => update({ version: event.target.value })} placeholder="v1.0.0" />
-          </Field>
+          <div className="admin-field">
+            <span className="admin-field-label">Version <span aria-hidden="true">*</span></span>
+            <div className="admin-version-picker" ref={versionPickerRef}>
+              <button
+                aria-controls="admin-version-picker-menu"
+                aria-expanded={versionPickerOpen}
+                aria-label={`Version${record.version ? `: ${record.version}` : ""}`}
+                aria-required="true"
+                className="admin-version-picker-trigger"
+                onClick={() => {
+                  setVersionPickerOpen((open) => !open);
+                  setCreatingVersion(false);
+                }}
+                type="button"
+              >
+                <span>{record.version || "Select version"}</span>
+                <ChevronDown size={14} />
+              </button>
+              {versionPickerOpen && (
+                <div className="admin-version-picker-menu" id="admin-version-picker-menu">
+                  {creatingVersion ? (
+                    <form className="admin-contributor-create" onSubmit={createVersion}>
+                      <strong>Create new version</strong>
+                      <input
+                        aria-label="New version"
+                        autoFocus
+                        className="admin-input"
+                        onChange={(event) => setNewVersion(event.target.value)}
+                        placeholder="e.g. v1.2.0"
+                        value={newVersion}
+                      />
+                      {newVersion.trim() && versionUsedByAnotherRelease(newVersion.trim()) && (
+                        <span className="admin-field-error">This version is already used by another release.</span>
+                      )}
+                      <div>
+                        <button
+                          className="admin-button admin-button-quiet"
+                          onClick={() => {
+                            setCreatingVersion(false);
+                            setNewVersion("");
+                          }}
+                          type="button"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          className="admin-button admin-button-primary"
+                          disabled={!newVersion.trim() || versionUsedByAnotherRelease(newVersion.trim())}
+                          type="submit"
+                        >
+                          Create version
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <div aria-label="Existing versions" className="admin-version-options" role="listbox">
+                        {existingVersions.length > 0 ? existingVersions.map((version) => {
+                          const isSelected = record.version === version;
+                          const isUsed = versionUsedByAnotherRelease(version);
+                          return (
+                            <button
+                              aria-disabled={isUsed || undefined}
+                              aria-selected={isSelected}
+                              className="admin-version-option"
+                              disabled={isUsed}
+                              key={version}
+                              onClick={() => {
+                                update({ version });
+                                setVersionPickerOpen(false);
+                              }}
+                              role="option"
+                              title={isUsed ? "Already used by another release" : version}
+                              type="button"
+                            >
+                              <span>{version}</span>
+                              {isSelected && <Check aria-hidden="true" size={14} />}
+                            </button>
+                          );
+                        }) : (
+                          <p className="admin-contributor-empty">No versions yet.</p>
+                        )}
+                      </div>
+                      <button
+                        className="admin-contributor-add-option"
+                        onClick={() => {
+                          setNewVersion("");
+                          setCreatingVersion(true);
+                        }}
+                        type="button"
+                      >
+                        <Plus size={14} />
+                        Create new version
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+            <span className="admin-field-hint">Versions already used by another release can’t be reused.</span>
+          </div>
           <Field label="Released at">
             <input className="admin-input" type="datetime-local" value={formatDateTimeInput(record.released_at)} onChange={(event) => update({ released_at: parseDateTimeInput(event.target.value) ?? record.released_at })} />
           </Field>
           <ContributorPicker
             selected={record.contributors ?? []}
-            options={contributors}
+            options={projectContributors}
+            allOptions={contributors}
             onChange={(selected) => update({ contributors: selected })}
             onCreate={onCreateContributor}
           />
         </div>
         <Field label="Description">
           <MarkdownEditor value={record.description} onChange={updateDescription} />
+        </Field>
+        <Field label="Assets" hint="Upload ZIP, TAR.GZ, DEB, or any other release file.">
+          <label className="admin-file-upload">
+            <input
+              accept=""
+              multiple
+              type="file"
+              onChange={async (event) => {
+                if (!event.target.files?.length) return;
+                const queued = await onQueueAssets(event.target.files);
+                update({
+                  assets: [
+                    ...(record.assets ?? []),
+                    ...queued.map((asset) => ({
+                      name: asset.name,
+                      url: asset.reference,
+                      size: asset.size,
+                      contentType: asset.contentType,
+                    })),
+                  ],
+                });
+                event.target.value = "";
+              }}
+            />
+            <CloudUpload size={15} />
+            Upload assets
+          </label>
+          {(record.assets?.length ?? 0) > 0 && (
+            <div className="admin-pending-uploads">
+              {[...(record.assets ?? [])].map((asset, index) => (
+                <div className="admin-pending-file" key={`${asset.url}-${index}`}>
+                  <span>
+                    <CloudUpload size={15} />
+                    <strong>{asset.name}</strong>
+                  </span>
+                  <button
+                    className="admin-inline-button"
+                    type="button"
+                    onClick={() =>
+                      update({
+                        assets: (record.assets ?? []).filter((_, itemIndex) => itemIndex !== index),
+                      })
+                    }
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </Field>
       </div>
     </div>
@@ -1339,7 +1722,7 @@ function MediaPickerDialog({
   onClose,
 }: {
   pendingUploads: Map<string, PendingUpload>;
-  onQueueUpload: (files: FileList) => Promise<void>;
+  onQueueUpload: (files: FileList) => Promise<unknown>;
   onSelect: (reference: string) => void;
   onClose: () => void;
 }) {
@@ -1489,6 +1872,11 @@ function MediaLibraryDetail({
   projects: ProjectRow[];
   pendingUploads: Map<string, PendingUpload>;
 }) {
+  const publicProject = projects.find((project) =>
+    project.visibility === "public" &&
+    projectHasAttachedMediaFile(project, storageObjectPath(asset.publicUrl) ?? asset.path),
+  );
+
   return (
     <div className="admin-media-library-detail">
       <section
@@ -1497,7 +1885,9 @@ function MediaLibraryDetail({
       >
         <MediaPreview
           contentType={asset.contentType}
+          isPublic={Boolean(publicProject)}
           pendingUploads={pendingUploads}
+          projectName={publicProject?.name}
           value={asset.publicUrl}
         />
       </section>
@@ -1542,7 +1932,13 @@ export function AdminPage() {
     projects: true,
     contributors: true,
   });
+  const [expandedMedia, setExpandedMedia] = useState(false);
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
+  const [draggingProjectKey, setDraggingProjectKey] = useState<string | null>(null);
+  const [projectDropTarget, setProjectDropTarget] = useState<{
+    key: string;
+    after: boolean;
+  } | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(272);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
@@ -1554,6 +1950,7 @@ export function AdminPage() {
   const [actionBusy, setActionBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [toastCopied, setToastCopied] = useState(false);
   const [projects, setProjects] = useState<ProjectRow[]>([]);
   const [changelogs, setChangelogs] = useState<ProjectChangelog[]>([]);
   const [contributors, setContributors] = useState<ProjectContributor[]>([]);
@@ -1563,6 +1960,8 @@ export function AdminPage() {
   const [mediaLibraryLoading, setMediaLibraryLoading] = useState(false);
   const [mediaLibraryError, setMediaLibraryError] = useState("");
   const [selectedMediaPath, setSelectedMediaPath] = useState<string | null>(null);
+  const { copiedItem: copiedMediaPath, markCopied: markMediaPathCopied } =
+    useCopiedItem<string>();
   const [mediaDeleteTarget, setMediaDeleteTarget] = useState<StorageMediaFile | null>(null);
   const [stagedMediaDeletions, setStagedMediaDeletions] = useState<Set<string>>(new Set());
   const [retryMediaDeletions, setRetryMediaDeletions] = useState<Set<string>>(new Set());
@@ -1575,6 +1974,46 @@ export function AdminPage() {
   const [commitPromptOpen, setCommitPromptOpen] = useState(false);
   const [commitOutcomeUnknown, setCommitOutcomeUnknown] = useState(false);
   const changeReviewRef = useRef<HTMLDetailsElement>(null);
+  const toastCopyTimer = useRef<number | null>(null);
+  const toastMessage = (error || notice)
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.!?…]+$/u, "");
+
+  useEffect(() => {
+    setToastCopied(false);
+    return () => {
+      if (toastCopyTimer.current !== null) {
+        window.clearTimeout(toastCopyTimer.current);
+        toastCopyTimer.current = null;
+      }
+    };
+  }, [toastMessage]);
+
+  useEffect(() => {
+    if (!notice || error || notice.startsWith("Uploading ")) return;
+    const timer = window.setTimeout(() => {
+      setNotice((current) => current === notice ? "" : current);
+    }, 3200);
+    return () => window.clearTimeout(timer);
+  }, [error, notice]);
+
+  const copyToastMessage = async () => {
+    if (!toastMessage) return;
+    try {
+      await copyMediaUrl(toastMessage);
+      setToastCopied(true);
+      if (toastCopyTimer.current !== null) {
+        window.clearTimeout(toastCopyTimer.current);
+      }
+      toastCopyTimer.current = window.setTimeout(() => {
+        setToastCopied(false);
+        toastCopyTimer.current = null;
+      }, 1200);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to copy error");
+    }
+  };
 
   const loadMediaLibrary = useCallback(async () => {
     setMediaLibraryLoading(true);
@@ -1617,6 +2056,7 @@ export function AdminPage() {
   useEffect(() => {
     if (
       authenticated &&
+      expandedMedia &&
       mediaAssets === null &&
       !mediaLibraryLoading &&
       !mediaLibraryError
@@ -1625,6 +2065,7 @@ export function AdminPage() {
     }
   }, [
     authenticated,
+    expandedMedia,
     loadMediaLibrary,
     mediaAssets,
     mediaLibraryError,
@@ -1635,9 +2076,6 @@ export function AdminPage() {
     setSection("media");
     setError("");
     setNotice("");
-    if (mediaAssets === null && !mediaLibraryLoading) {
-      void loadMediaLibrary();
-    }
   };
 
   useDismissOnOutsideClick(
@@ -1719,7 +2157,7 @@ export function AdminPage() {
       })
       .catch((caught: unknown) => {
         if (!active) return;
-        setError(caught instanceof Error ? caught.message : "Unable to load admin data.");
+        setError(caught instanceof Error ? caught.message : "Could not load admin data");
       })
       .finally(() => {
         if (active) setDataLoading(false);
@@ -1755,7 +2193,14 @@ export function AdminPage() {
         rows.push({ key: change.key, record: change.record, operation: "insert" });
       }
     }
-    return rows;
+    return rows
+      .map((row, position) => ({ row, position }))
+      .sort((first, second) => {
+        const firstOrder = (first.row.record as ProjectRow | ProjectDraft).sort_order;
+        const secondOrder = (second.row.record as ProjectRow | ProjectDraft).sort_order;
+        return firstOrder - secondOrder || first.position - second.position;
+      })
+      .map(({ row }) => row);
   }, [projects, staged]);
 
   const deletedProjectIds = useMemo(
@@ -1988,10 +2433,10 @@ export function AdminPage() {
       setChangelogs(changelogRows);
       setContributors(contributorRows);
       setNotice(commitOutcomeUnknown
-        ? "Data refreshed. Verify the previous commit in Supabase before allowing a retry."
-        : "Data refreshed from Supabase.");
+        ? "Data refreshed — verify Supabase before retrying"
+        : "Data refreshed");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unable to refresh data.");
+      setError(caught instanceof Error ? caught.message : "Could not refresh data");
     } finally {
       setDataLoading(false);
     }
@@ -2000,7 +2445,13 @@ export function AdminPage() {
   const startNewRecord = (table: TableName, projectId?: string) => {
     const key = `new:${createUuid()}`;
     if (table === "projects") {
-      requestEditorNavigation({ table, key, operation: "insert", record: projectDraft() });
+      const draft = projectDraft();
+      draft.sort_order = visibleProjects.reduce(
+        (order, row) =>
+          Math.max(order, (row.record as ProjectRow | ProjectDraft).sort_order),
+        visibleProjects.length - 1,
+      ) + 1;
+      requestEditorNavigation({ table, key, operation: "insert", record: draft });
     } else if (table === "project_changelogs") {
       const draft = changelogDraft();
       if (projectId !== undefined) draft.project_id = projectId;
@@ -2067,16 +2518,53 @@ export function AdminPage() {
   };
 
   const saveRecord = (table: TableName, key: string, operation: Operation, record: DraftRecord) => {
+    const stagedProject = table === "projects"
+      ? staged.get(compoundKey("projects", key))?.record as ProjectDraft | undefined
+      : undefined;
+    const nextRecord = table === "projects" && stagedProject
+      ? { ...record as ProjectDraft, sort_order: stagedProject.sort_order }
+      : record;
     const next = new Map(staged);
-    stageRecordChange(next, table, key, operation, record);
+    stageRecordChange(next, table, key, operation, nextRecord);
     setStaged(next);
     setEditor((current) => {
       if (!current || current.table !== table || current.key !== key) return current;
-      return { ...current, record } as EditorState;
+      return { ...current, record: nextRecord } as EditorState;
     });
     setSelectedKey(key);
     setError("");
     setNotice("");
+  };
+
+  const reorderProjects = (
+    draggedKey: string,
+    targetKey: string,
+    after: boolean,
+  ) => {
+    if (draggedKey === targetKey || actionBusy || normalizedSearch) return;
+    const reordered = [...visibleProjects];
+    const draggedIndex = reordered.findIndex((row) => row.key === draggedKey);
+    if (draggedIndex < 0) return;
+    const [dragged] = reordered.splice(draggedIndex, 1);
+    const targetIndex = reordered.findIndex((row) => row.key === targetKey);
+    if (!dragged || targetIndex < 0) return;
+    reordered.splice(targetIndex + Number(after), 0, dragged);
+
+    const next = new Map(staged);
+    reordered.forEach((row, sortOrder) => {
+      const project = row.record as ProjectRow | ProjectDraft;
+      if (project.sort_order === sortOrder) return;
+      stageRecordChange(
+        next,
+        "projects",
+        row.key,
+        row.operation ?? "update",
+        { ...project, sort_order: sortOrder },
+      );
+    });
+    setStaged(next);
+    setError("");
+    setNotice("Project order staged. Commit changes to save.");
   };
 
   const requestDeleteRecord = (table: TableName, row: VisibleRow) => {
@@ -2121,13 +2609,19 @@ export function AdminPage() {
         changelog.description,
         mediaDeleteTarget.path,
       );
-      if (JSON.stringify(description) === JSON.stringify(changelog.description)) continue;
+      const assets = (changelog.assets ?? []).filter(
+        (asset) => storageObjectPath(asset.url) !== mediaDeleteTarget.path,
+      );
+      if (
+        JSON.stringify(description) === JSON.stringify(changelog.description) &&
+        JSON.stringify(assets) === JSON.stringify(changelog.assets ?? [])
+      ) continue;
       stageRecordChange(
         next,
         "project_changelogs",
         row.key,
         row.operation ?? "update",
-        { ...changelog, description },
+        { ...changelog, description, assets },
       );
     }
     setStaged(next);
@@ -2137,9 +2631,7 @@ export function AdminPage() {
     }
     setMediaDeleteTarget(null);
     setError("");
-    setNotice(
-      `Deletion staged for ${mediaDeleteTarget.name}. Commit changes to remove the file from Storage and all projects.`,
-    );
+    setNotice(`Deletion queued: ${mediaDeleteTarget.name}`);
   };
 
   const createContributor = (name: string, url: string | null): ProjectContributor => {
@@ -2183,7 +2675,7 @@ export function AdminPage() {
       current.record &&
       hasStagedContributorAssignments(next, (current.record as ContributorDraft).id ?? "")
     ) {
-      setError("Remove this new contributor from staged projects and changelogs before discarding it.");
+      setError("Remove contributor assignments before discarding");
       setDeleteTarget(null);
       return;
     }
@@ -2217,8 +2709,8 @@ export function AdminPage() {
     }
     setDeleteTarget(null);
     setNotice(current?.operation === "insert"
-      ? "The new record and any dependent staged releases were removed."
-      : "Deletion staged. Nothing has been sent to Supabase yet.");
+      ? "New record and related releases discarded"
+      : "Deletion staged");
   };
 
   const removeStagedChange = (change: StagedChange) => {
@@ -2229,7 +2721,7 @@ export function AdminPage() {
       change.record &&
       hasStagedContributorAssignments(next, (change.record as ContributorDraft).id ?? "")
     ) {
-      setError("Remove this new contributor from staged projects and changelogs before discarding it.");
+      setError("Remove contributor assignments before discarding");
       return;
     }
     next.delete(stageKey(change));
@@ -2242,6 +2734,12 @@ export function AdminPage() {
 
   const prepareUploads = async (files: FileList) => {
     const prepared = new Map(pendingUploads);
+    const references: Array<{
+      reference: string;
+      name: string;
+      size: number;
+      contentType: string;
+    }> = [];
     for (const file of Array.from(files)) {
       const result = await adminRequest<{
         path: string;
@@ -2258,9 +2756,16 @@ export function AdminPage() {
         publicUrl: result.publicUrl,
         contentType: result.contentType,
       });
+      references.push({
+        reference,
+        name: file.name,
+        size: file.size,
+        contentType: result.contentType,
+      });
     }
     setPendingUploads(prepared);
-    setNotice("Files are queued locally and will upload when you commit.");
+    setNotice("Files queued for commit");
+    return references;
   };
 
   const uploadPendingFiles = async (
@@ -2344,7 +2849,7 @@ export function AdminPage() {
       actionBusy
     ) return false;
     if (staged.size > 500) {
-      setError("A single database commit supports up to 500 row changes.");
+      setError("Commit limit is 500 changes");
       return false;
     }
     const remainingProjects = visibleProjects.map(
@@ -2367,12 +2872,46 @@ export function AdminPage() {
     );
     if (referencedPaths.length > 0) {
       setError(
-        `Cannot delete Storage media while a project still uses it: ${referencedPaths.map((path) => path.split("/").at(-1)).join(", ")}.`,
+        `Media still used by a project: ${referencedPaths.map((path) => path.split("/").at(-1)).join(", ")}`,
+      );
+      return false;
+    }
+    const duplicateVersionChange = [...staged.values()].find((change) => {
+      if (
+        change.table !== "project_changelogs" ||
+        change.operation === "delete" ||
+        !change.record
+      ) {
+        return false;
+      }
+      const release = change.record as ChangelogDraft;
+      const version = release.version.trim().toLowerCase();
+      return Boolean(
+        version &&
+          remainingChangelogs.some(
+            (candidate) =>
+              candidate.id !== release.id &&
+              candidate.project_id === release.project_id &&
+              candidate.version.trim().toLowerCase() === version,
+          ),
+      );
+    });
+    if (duplicateVersionChange) {
+      const release = duplicateVersionChange.record as ChangelogDraft;
+      setError(
+        `Version "${release.version.trim()}" already exists in this project`,
       );
       return false;
     }
     const invalidChange = [...staged.values()].find((change) => {
       if (change.operation === "delete" || !change.record) return false;
+      if (
+        change.table === "projects" &&
+        change.operation === "insert" &&
+        !(change.record as ProjectDraft).contributors?.length
+      ) {
+        return true;
+      }
       if ("name" in change.record) {
         return !change.record.name.trim() ||
           (change.table === "contributors" &&
@@ -2384,10 +2923,13 @@ export function AdminPage() {
     });
     if (invalidChange) {
       setError(invalidChange.table === "projects"
-        ? "Project name is required before committing."
+        ? invalidChange.operation === "insert" &&
+          !(invalidChange.record as ProjectDraft | undefined)?.contributors?.length
+          ? "New projects need a contributor"
+          : "Project name is required"
         : invalidChange.table === "contributors"
-          ? "Contributor name is required, and its contact URL must use http or https."
-        : "A changelog needs a project, title, and version before committing.");
+          ? "Enter a contributor name and valid URL"
+        : "Release needs a project, title, and version");
       return false;
     }
     setActionBusy(true);
@@ -2419,11 +2961,11 @@ export function AdminPage() {
     let uploadedPaths: string[] = [];
     try {
       if (uploadReferences.size > 0) {
-        setNotice(`Uploading ${uploadReferences.size} media file${uploadReferences.size === 1 ? "" : "s"} in the background…`);
+        setNotice(`Uploading ${uploadReferences.size} file${uploadReferences.size === 1 ? "" : "s"}`);
         uploadedPaths = await uploadPendingFiles(uploadReferences);
       }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Media upload failed.");
+      setError(caught instanceof Error ? caught.message : "Media upload failed");
       setActionBusy(false);
       return false;
     }
@@ -2458,7 +3000,7 @@ export function AdminPage() {
         });
       } catch {
         setCommitOutcomeUnknown(true);
-        setError("The connection ended during database commit. Its outcome is unknown; uploaded files and staged changes were kept. Refresh Supabase before retrying.");
+        setError("Commit status unknown — verify Supabase before retrying");
         setActionBusy(false);
         return false;
       }
@@ -2468,7 +3010,7 @@ export function AdminPage() {
         result = await response.json() as { error?: string };
       } catch {
         setCommitOutcomeUnknown(true);
-        setError("The server response could not be read. The commit outcome is unknown; uploaded files and staged changes were kept.");
+        setError("Commit status unknown — verify Supabase before retrying");
         setActionBusy(false);
         return false;
       }
@@ -2485,7 +3027,7 @@ export function AdminPage() {
             cleanupMessage = ` Uploaded files could not be cleaned up: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`;
           }
         }
-        setError(`${result.error ?? "Database commit failed."}${cleanupMessage}`);
+        setError(`${result.error ?? "Database commit failed"}${cleanupMessage}`);
         setActionBusy(false);
         return false;
       }
@@ -2493,8 +3035,45 @@ export function AdminPage() {
       setStaged(new Map());
       setStagedMediaDeletions(new Set());
       setPendingUploads(new Map());
-      setEditor(null);
-      setSelectedKey(null);
+      const activeEditorChange = editor
+        ? changes.find(
+            (change) =>
+              change.table === editor.table && change.key === editor.key,
+          )
+        : undefined;
+      if (editor && activeEditorChange?.operation === "delete") {
+        setEditor(null);
+        setSelectedKey(null);
+      } else if (
+        editor &&
+        activeEditorChange?.operation === "insert" &&
+        activeEditorChange.record
+      ) {
+        const key = activeEditorChange.record.id ?? activeEditorChange.key;
+        if (editor.table === "projects") {
+          setEditor({
+            table: "projects",
+            key,
+            operation: "update",
+            record: activeEditorChange.record as ProjectDraft,
+          });
+        } else if (editor.table === "project_changelogs") {
+          setEditor({
+            table: "project_changelogs",
+            key,
+            operation: "update",
+            record: activeEditorChange.record as ChangelogDraft,
+          });
+        } else {
+          setEditor({
+            table: "contributors",
+            key,
+            operation: "update",
+            record: activeEditorChange.record as ContributorDraft,
+          });
+        }
+        setSelectedKey(key);
+      }
     }
     if (changes.length === 0) setStagedMediaDeletions(new Set());
 
@@ -2533,12 +3112,12 @@ export function AdminPage() {
         .map((path) => path.split("/").at(-1))
         .join(", ");
       setError(
-        `${changes.length > 0 ? "Database changes were committed, but " : ""}Storage media could not be deleted (${names}): ${mediaCleanupError}. Use Commit changes to retry.`,
+        `${changes.length > 0 ? "Changes committed, but " : ""}Media cleanup failed: ${names} — ${mediaCleanupError}`,
       );
     } else {
       setNotice(changes.length > 0
-        ? "All staged changes were committed."
-        : "Storage media deleted.");
+        ? "Changes committed"
+        : "Media deleted");
     }
     setActionBusy(false);
     return !mediaCleanupError;
@@ -2547,7 +3126,7 @@ export function AdminPage() {
   const commitAndContinue = async () => {
     if (!pendingNavigation || actionBusy) return;
     if (commitOutcomeUnknown) {
-      setError("The previous commit outcome is unknown. Refresh and verify it before retrying.");
+      setError("Commit status unknown — verify Supabase before retrying");
       return;
     }
     const target = pendingNavigation;
@@ -2556,7 +3135,7 @@ export function AdminPage() {
     setPendingNavigation(null);
     const record = replacePendingReferences(target.record, uploads);
     if (target.operation === "insert" && !record.id) {
-      setError("The committed record is missing its ID. Refresh the table before editing it.");
+      setError("Saved record has no ID — refresh before editing");
       setEditor(null);
       setSelectedKey(null);
       return;
@@ -2627,7 +3206,7 @@ export function AdminPage() {
     setPendingUploads(new Map());
     setPendingNavigation(null);
     setError("");
-    setNotice("Staged changes discarded.");
+    setNotice("Changes discarded");
     openEditor(targetEditor, true);
   };
 
@@ -2639,7 +3218,7 @@ export function AdminPage() {
     setPendingUploads(new Map());
     setEditor(null);
     setSelectedKey(null);
-    setNotice("Staged changes discarded.");
+    setNotice("Changes discarded");
     setError("");
   };
 
@@ -2648,7 +3227,7 @@ export function AdminPage() {
     if (!window.confirm("Only continue if you have verified in Supabase that the previous commit did not apply. If it succeeded, discard the staged changes instead.")) return;
     setCommitOutcomeUnknown(false);
     setError("");
-    setNotice("Retry unlocked. Verify staged rows before committing again.");
+    setNotice("Retry enabled");
   };
 
   const stageDescription = (change: StagedChange) =>
@@ -2712,11 +3291,16 @@ export function AdminPage() {
             <div className={`admin-tree-group${section === "media" ? " current" : ""}`}>
               <div className="admin-tree-table-row">
                 <button
+                  aria-expanded={expandedMedia}
                   aria-current={section === "media" ? "page" : undefined}
                   className="admin-tree-table"
-                  onClick={openMediaSection}
+                  onClick={() => {
+                    openMediaSection();
+                    setExpandedMedia((current) => !current);
+                  }}
                   type="button"
                 >
+                  {expandedMedia ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                   <FileImage size={15} />
                   <span>Media</span>
                   {authenticated && mediaAssets && <small>{availableMediaAssets.length}</small>}
@@ -2734,7 +3318,7 @@ export function AdminPage() {
                     : <RefreshCw size={14} />}
                 </button>
               </div>
-              {authenticated && (
+              {expandedMedia && authenticated && (
                 <div className="admin-tree-media">
                   {mediaAssets === null && mediaLibraryError ? (
                     <span className="admin-tree-empty" role="alert">{mediaLibraryError}</span>
@@ -2756,7 +3340,28 @@ export function AdminPage() {
                         title={item.path}
                         type="button"
                       >
-                        <FileImage size={13} />
+                        {isPreviewableMedia(item) ? (
+                          <span aria-hidden="true" className="admin-tree-media-thumbnail">
+                            {isVideoMediaFile(item) ? (
+                              <video
+                                className="admin-tree-media-thumbnail-content"
+                                muted
+                                playsInline
+                                preload="metadata"
+                                src={`${item.publicUrl}#t=0.5`}
+                              />
+                            ) : (
+                              <img
+                                alt=""
+                                className="admin-tree-media-thumbnail-content"
+                                loading="lazy"
+                                src={item.publicUrl}
+                              />
+                            )}
+                          </span>
+                        ) : (
+                          <FileIcon aria-hidden="true" className="admin-tree-media-file-icon" />
+                        )}
                         <span className="admin-tree-record-copy">
                           <strong>{item.name}</strong>
                           {item.path.includes("/") && <small>{item.path.slice(0, item.path.lastIndexOf("/"))}</small>}
@@ -2764,19 +3369,40 @@ export function AdminPage() {
                       </button>
                       <div className="admin-tree-media-actions">
                         <button
-                          aria-label={`Copy raw URL for ${item.name}`}
+                          aria-label={copiedMediaPath === item.path
+                            ? `Copied URL for ${item.name}`
+                            : `Copy URL for ${item.name}`}
                           disabled={actionBusy}
                           onClick={() => {
-                            void copyMediaUrl(item.publicUrl)
-                              .then(() => setNotice("Raw media URL copied."))
+                            const publicProject = availableProjects.find((project) =>
+                              project.visibility === "public" &&
+                              projectHasAttachedMediaFile(project, item.path),
+                            );
+                            const copyUrl = publicProject
+                              ? publicProjectMediaUrl(publicProject.name, item.publicUrl)
+                              : item.publicUrl;
+                            void copyMediaUrl(copyUrl)
+                              .then(() => {
+                                setNotice("URL copied");
+                                markMediaPathCopied(item.path);
+                              })
                               .catch((caught: unknown) => setError(
-                                caught instanceof Error ? caught.message : "Unable to copy the media URL.",
+                                caught instanceof Error ? caught.message : "Unable to copy media URL",
                               ));
                           }}
-                          title="Copy raw URL"
+                          title={copiedMediaPath === item.path
+                            ? "URL copied"
+                            : availableProjects.some((project) =>
+                                project.visibility === "public" &&
+                                projectHasAttachedMediaFile(project, item.path),
+                              )
+                              ? "Copy public URL"
+                              : "Copy raw URL"}
                           type="button"
                         >
-                          <Copy size={13} />
+                          {copiedMediaPath === item.path
+                            ? <Check size={13} />
+                            : <Copy size={13} />}
                         </button>
                         <button
                           aria-label={`Delete ${item.name} from Storage`}
@@ -2831,7 +3457,36 @@ export function AdminPage() {
                     const projectExpanded = expandedProjects.has(projectId);
                     return (
                       <div className="admin-tree-project-group" key={row.key}>
-                        <div className={`admin-tree-project-row${section === "projects" && editor?.table === "projects" && selectedKey === row.key ? " selected" : ""}`}>
+                        <div
+                          className={[
+                            "admin-tree-project-row",
+                            section === "projects" && editor?.table === "projects" && selectedKey === row.key && "selected",
+                            draggingProjectKey === row.key && "dragging",
+                            projectDropTarget?.key === row.key &&
+                              (projectDropTarget.after ? "drop-after" : "drop-before"),
+                          ].filter(Boolean).join(" ")}
+                          onDragOver={(event) => {
+                            if (!draggingProjectKey || draggingProjectKey === row.key || normalizedSearch) return;
+                            event.preventDefault();
+                            event.dataTransfer.dropEffect = "move";
+                            const bounds = event.currentTarget.getBoundingClientRect();
+                            const after = event.clientY >= bounds.top + bounds.height / 2;
+                            setProjectDropTarget((current) =>
+                              current?.key === row.key && current.after === after
+                                ? current
+                                : { key: row.key, after },
+                            );
+                          }}
+                          onDrop={(event) => {
+                            event.preventDefault();
+                            const draggedKey = event.dataTransfer.getData("text/plain") || draggingProjectKey;
+                            const bounds = event.currentTarget.getBoundingClientRect();
+                            const after = event.clientY >= bounds.top + bounds.height / 2;
+                            if (draggedKey) reorderProjects(draggedKey, row.key, after);
+                            setDraggingProjectKey(null);
+                            setProjectDropTarget(null);
+                          }}
+                        >
                           {projectChangelogs.length > 0 ? (
                             <button
                               aria-expanded={projectExpanded}
@@ -2852,7 +3507,35 @@ export function AdminPage() {
                           )}
                           <button
                             className="admin-tree-project-select"
+                            draggable={!actionBusy && !normalizedSearch}
+                            onDragEnd={() => {
+                              setDraggingProjectKey(null);
+                              setProjectDropTarget(null);
+                            }}
+                            onDragStart={(event) => {
+                              if (normalizedSearch || actionBusy) {
+                                event.preventDefault();
+                                return;
+                              }
+                              event.dataTransfer.effectAllowed = "move";
+                              event.dataTransfer.setData("text/plain", row.key);
+                              setDraggingProjectKey(row.key);
+                            }}
+                            onKeyDown={(event) => {
+                              if (
+                                normalizedSearch ||
+                                !event.altKey ||
+                                (event.key !== "ArrowUp" && event.key !== "ArrowDown")
+                              ) return;
+                              event.preventDefault();
+                              const index = visibleProjects.findIndex((item) => item.key === row.key);
+                              const target = visibleProjects[index + (event.key === "ArrowUp" ? -1 : 1)];
+                              if (target) {
+                                reorderProjects(row.key, target.key, event.key === "ArrowDown");
+                              }
+                            }}
                             onClick={() => startEditRecord("projects", row)}
+                            title={normalizedSearch ? "Clear search to reorder projects" : "Drag to reorder projects"}
                             type="button"
                           >
                             <span className="admin-tree-record-copy">
@@ -3142,9 +3825,6 @@ export function AdminPage() {
           </div>
         ) : (
           <>
-            {error && <div className="admin-alert admin-alert-error"><CircleAlert size={17} /><span>{error}</span>{commitOutcomeUnknown && <button className="admin-alert-action" type="button" onClick={allowCommitRetry}>I verified; allow retry</button>}<button type="button" onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div>}
-            {notice && !error && <div className="admin-alert admin-alert-notice"><Check size={16} /><span>{notice}</span><button type="button" onClick={() => setNotice("")} aria-label="Dismiss notice"><X size={15} /></button></div>}
-
             <section className="admin-panel admin-detail-panel">
               {dataLoading ? (
                 <div className="admin-detail-empty"><LoaderCircle className="admin-spinning" size={22} /><strong>Loading records</strong></div>
@@ -3168,6 +3848,7 @@ export function AdminPage() {
                     initial={editor.record}
                     isNew={editor.operation === "insert"}
                     pendingUploads={pendingUploads}
+                    projects={availableProjects}
                     contributors={availableContributors}
                     onCreateContributor={createContributor}
                     onChange={(record) => saveRecord("projects", editor.key, editor.operation, record)}
@@ -3179,8 +3860,10 @@ export function AdminPage() {
                     initial={editor.record}
                     isNew={editor.operation === "insert"}
                     projects={availableProjects}
+                    changelogs={availableChangelogs}
                     contributors={availableContributors}
                     onCreateContributor={createContributor}
+                    onQueueAssets={prepareUploads}
                     onChange={(record) => saveRecord("project_changelogs", editor.key, editor.operation, record)}
                   />
                 ) : editor?.table === "contributors" ? (
@@ -3376,7 +4059,6 @@ export function AdminPage() {
                 The previous commit outcome is unknown. Refresh and verify it before committing again.
               </p>
             )}
-            {error && <p className="admin-form-error">{error}</p>}
             <div className="admin-confirm-actions">
               <button
                 className="admin-button admin-button-quiet"
@@ -3420,6 +4102,36 @@ export function AdminPage() {
           }}
           onClose={() => setMediaPicker(null)}
         />
+      )}
+      {authenticated && toastMessage && createPortal(
+        <div
+          aria-atomic="true"
+          aria-live={error ? "assertive" : "polite"}
+          className={`admin-toast ${error ? "admin-toast-error" : "admin-toast-notice"}`}
+          role={error ? "alert" : "status"}
+        >
+          <span>{toastMessage}</span>
+          {error && commitOutcomeUnknown && (
+            <button
+              className="admin-toast-action"
+              onClick={allowCommitRetry}
+              type="button"
+            >
+              Allow retry
+            </button>
+          )}
+          {error && (
+            <button
+              aria-label={toastCopied ? "Error copied" : "Copy error message"}
+              className="admin-toast-icon-button"
+              onClick={() => void copyToastMessage()}
+              type="button"
+            >
+              {toastCopied ? <Check size={15} /> : <Copy size={14} />}
+            </button>
+          )}
+        </div>,
+        document.body,
       )}
     </main>
   );

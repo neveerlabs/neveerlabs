@@ -317,6 +317,22 @@ function printDescription(description) {
   printText("ZH", description?.zh);
 }
 
+function printAssets(assets) {
+  const items = (assets ?? []).filter((asset) =>
+    asset && typeof asset.name === "string" && typeof asset.url === "string"
+  );
+  console.log(`  Assets (${items.length}):`);
+  if (items.length === 0) {
+    console.log("    —");
+    return;
+  }
+  items.forEach((asset, index) => {
+    const pending = asset.url.startsWith(pendingPrefix);
+    console.log(`    ${index + 1}. ${asset.name}${asset.size ? ` · ${asset.size} bytes` : ""}`);
+    console.log(`       ${pending ? "unggah saat commit" : asset.url}`);
+  });
+}
+
 async function printRecordDetails(table, row, projectNames = new Map()) {
   console.log(`\n${rowTitle(table, row)}`);
   console.log("─".repeat(Math.min(72, Math.max(24, rowTitle(table, row).length + 4))));
@@ -373,6 +389,7 @@ async function printRecordDetails(table, row, projectNames = new Map()) {
   } else {
     console.log("    —");
   }
+  printAssets(row.assets);
   printDescription(row.description);
 }
 
@@ -549,6 +566,40 @@ async function registerUpload(rawPath) {
   return reference;
 }
 
+async function registerAssetUpload(rawPath) {
+  const inputPath = rawPath.trim().replace(/^(['"])(.*)\1$/, "$2");
+  const filePath = inputPath === "~"
+    ? homedir()
+    : inputPath.startsWith("~/")
+      ? resolve(homedir(), inputPath.slice(2))
+      : resolve(inputPath);
+  const details = await stat(filePath);
+  if (!details.isFile()) throw new Error("Path yang dipilih bukan file.");
+
+  let reference = pendingUploadByPath.get(filePath);
+  if (!reference) {
+    reference = `${pendingPrefix}${randomUUID()}`;
+    const objectPath = `manager/${randomUUID()}-${safeFileName(filePath)}`;
+    const url = supabase.storage.from(storageBucket).getPublicUrl(objectPath).data.publicUrl;
+    const extension = extname(filePath).toLowerCase();
+    pendingUploadByPath.set(filePath, reference);
+    pendingUploads.set(reference, {
+      filePath,
+      name: basename(filePath),
+      extension,
+      contentType: mediaTypes[extension] ??
+        (extension === ".zip" ? "application/zip"
+          : extension === ".gz" || extension === ".tgz" ? "application/gzip"
+            : extension === ".tar" ? "application/x-tar"
+              : extension === ".deb" ? "application/vnd.debian.binary-package"
+                : "application/octet-stream"),
+      objectPath,
+      url,
+    });
+  }
+  return reference;
+}
+
 async function listStorageMedia(prefix = "", output = []) {
   let offset = 0;
   while (true) {
@@ -579,6 +630,54 @@ async function listStorageMedia(prefix = "", output = []) {
   }
 
   return output;
+}
+
+async function chooseReleaseAssets(current = []) {
+  const selected = [...current];
+  while (true) {
+    console.log("\nAssets rilis:");
+    if (selected.length === 0) console.log("  (belum ada asset)");
+    selected.forEach((asset, index) => {
+      console.log(`  ${index + 1}. ${asset.name}`);
+      console.log(`     ${asset.url}`);
+    });
+    console.log("  [a] tambah file dari komputer");
+    console.log("  [r] hapus asset");
+    console.log("  [d] selesai");
+    const action = (await ask("Aksi: ")).toLowerCase();
+    if (action === "d") return selected;
+    if (action === "a") {
+      console.log("Masukkan path file. Baris kosong untuk selesai.");
+      while (true) {
+        const path = await ask("Path file: ");
+        if (!path) break;
+        try {
+          const reference = await registerAssetUpload(path);
+          const upload = pendingUploads.get(reference);
+          if (upload) {
+            const details = await stat(upload.filePath);
+            selected.push({
+              name: upload.name,
+              url: reference,
+              size: details.size,
+              contentType: upload.contentType,
+            });
+          }
+        } catch (error) {
+          console.log(`Gagal menyiapkan asset: ${reportError(error)}`);
+        }
+      }
+    } else if (action === "r") {
+      const indexes = (await ask("Nomor asset (pisahkan dengan koma): "))
+        .split(",")
+        .map((part) => Number(part.trim()))
+        .filter((index) => Number.isInteger(index) && index >= 1 && index <= selected.length);
+      const remove = new Set(indexes);
+      for (let index = selected.length - 1; index >= 0; index -= 1) {
+        if (remove.has(index + 1)) selected.splice(index, 1);
+      }
+    }
+  }
 }
 
 async function chooseAssets(label, current = [], maximum = Number.POSITIVE_INFINITY) {
@@ -736,6 +835,7 @@ async function createChangelog() {
     release: await askChoice("Jenis rilis", releaseValues, "latest"),
     description: await askDescription(),
     contributors: await chooseContributors(),
+    assets: await chooseReleaseAssets(),
     released_at: new Date().toISOString(),
   };
   if (!record.title.trim()) throw new Error("Judul rilis wajib diisi.");
@@ -824,6 +924,7 @@ async function editChangelog(record) {
     console.log("\nPilih yang ingin diedit:");
     console.log("  1. Judul         2. Versi       3. Jenis rilis");
     console.log("  4. Deskripsi     5. Kontributor 6. Tanggal rilis");
+    console.log("  7. Assets");
     const action = await ask("Aksi: ");
     switch (action) {
       case "0":
@@ -845,6 +946,9 @@ async function editChangelog(record) {
         break;
       case "6":
         record.released_at = await askText("Tanggal rilis (ISO timestamp)", record.released_at);
+        break;
+      case "7":
+        record.assets = await chooseReleaseAssets(record.assets ?? []);
         break;
       default:
         console.log("Kolom tidak dikenal.");

@@ -1,21 +1,28 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowUpRight,
   ChevronLeft,
+  ChevronDown,
   ChevronRight,
+  CheckCircle2,
+  CircleAlert,
+  LoaderCircle,
   X,
 } from "lucide-react";
 import {
   MediaLightbox,
   MediaThumbnail,
 } from "../components/MediaThumbnail";
-import { MarkdownContent } from "../components/MarkdownContent";
+import { MarkdownContent, MarkdownSummary } from "../components/MarkdownContent";
+import { projectSlug, releaseVersionPath, releaseAssetPath, projectMediaPath } from "../utils/projectSlug";
+import { plainMarkdownText } from "../utils/markdownText";
 import type {
   Language,
   Project,
   ProjectChangelog,
   ProjectContributor,
+  ReleaseAsset,
 } from "../types/projects";
 
 const releaseClass: Record<Exclude<ProjectChangelog["release"], "none">, string> = {
@@ -36,18 +43,30 @@ const detailText = {
     about: "About",
     selectAbout: "Select project information",
     url: "Website",
+    release: "Release",
+    backToProject: "Back to project",
     latestRelease: "Latest release",
+    allReleases: "View all releases",
+    moreReleases: "More releases",
     selectMedia: "Select media",
     frameworks: "Frameworks",
     keywords: "Keywords",
     contributors: "Contributors",
     showAll: "Show all",
-    updatedBy: "Updated by",
+    createdBy: "Created by",
     showAllContributors: "Show all contributors",
+    releasedThis: "released this",
+    released: "Released",
+    releaseThisSuffix: "",
     previousMedia: "Previous media",
     nextMedia: "Next media",
     close: "Close",
     changelog: "Changelog",
+    assets: "Assets",
+    noAssets: "No assets yet",
+    downloadingAsset: "Downloading asset…",
+    downloadComplete: "Download complete",
+    downloadFailed: "Download failed. Please try again.",
     notFound: "Project not found",
     notFoundDescription: "This project may have moved or is not publicly available.",
     releases: { latest: "Latest", "pre-release": "Pre-release" },
@@ -60,18 +79,30 @@ const detailText = {
     about: "关于",
     selectAbout: "选择项目信息",
     url: "项目链接",
+    release: "版本",
+    backToProject: "返回项目",
     latestRelease: "最新版本",
+    allReleases: "查看所有版本",
+    moreReleases: "更多版本",
     selectMedia: "选择媒体",
     frameworks: "框架",
     keywords: "关键词",
     contributors: "贡献者",
     showAll: "显示全部",
-    updatedBy: "更新者",
+    createdBy: "创建者",
     showAllContributors: "显示所有贡献者",
+    releasedThis: "于",
+    released: "发布于",
+    releaseThisSuffix: "发布此版本",
     previousMedia: "上一项媒体",
     nextMedia: "下一项媒体",
     close: "关闭",
     changelog: "更新日志",
+    assets: "资源",
+    noAssets: "暂无资源",
+    downloadingAsset: "正在下载资源…",
+    downloadComplete: "下载完成",
+    downloadFailed: "下载失败，请重试。",
     notFound: "未找到项目",
     notFoundDescription: "该项目可能已移动或当前未公开。",
     releases: { latest: "最新版本", "pre-release": "预发布" },
@@ -158,11 +189,12 @@ function MediaGallery({
   const media = [...new Set([project.primary_media, ...(project.media ?? [])].filter(
     (item): item is string => Boolean(item),
   ))];
+  const publicMedia = media.map((url) => projectMediaPath(project.name, url));
   const hasMetadata = hasProjectMetadata(project);
   const [isDesktop, setIsDesktop] = useState(() =>
     window.matchMedia("(min-width: 64rem)").matches,
   );
-  const galleryItems: GalleryItem[] = media.map((url) => ({
+  const galleryItems: GalleryItem[] = publicMedia.map((url) => ({
     kind: "media",
     id: url,
     url,
@@ -426,7 +458,7 @@ function MediaGallery({
               className="no-scrollbar flex w-full gap-2 overflow-x-auto overscroll-x-contain scroll-smooth"
               ref={thumbnailsRef}
             >
-              {media.map((url, index) => (
+              {publicMedia.map((url, index) => (
                 <button
                   aria-label={`${detailText[language].selectMedia} ${index + 1}`}
                   aria-pressed={
@@ -722,6 +754,158 @@ function ContributorName({
   );
 }
 
+function ReleaseAssetLink({
+  asset,
+  href,
+  language,
+}: {
+  asset: ReleaseAsset;
+  href: string;
+  language: Language;
+}) {
+  const [status, setStatus] = useState<"idle" | "downloading" | "success" | "error">("idle");
+  const [toastDismissed, setToastDismissed] = useState(false);
+  const controllerRef = useRef<AbortController | null>(null);
+  const statusTimerRef = useRef<number | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
+  const objectUrlTimerRef = useRef<number | null>(null);
+  const text = detailText[language];
+  const formattedSize = typeof asset.size === "number"
+    ? asset.size >= 1024 * 1024
+      ? `${(asset.size / 1024 / 1024).toFixed(1)} MB`
+      : `${Math.max(1, Math.ceil(asset.size / 1024))} KB`
+    : null;
+
+  useEffect(() => () => {
+    controllerRef.current?.abort();
+    if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
+    if (objectUrlTimerRef.current !== null) window.clearTimeout(objectUrlTimerRef.current);
+    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+  }, []);
+
+  const setTemporaryStatus = (nextStatus: "success" | "error") => {
+    setStatus(nextStatus);
+    if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = window.setTimeout(() => {
+      statusTimerRef.current = null;
+      setStatus("idle");
+    }, nextStatus === "success" ? 5000 : 7000);
+  };
+
+  const downloadAsset = async () => {
+    if (status === "downloading") return;
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+      statusTimerRef.current = null;
+    }
+
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setToastDismissed(false);
+    setStatus("downloading");
+    try {
+      const response = await fetch(href, { signal: controller.signal });
+      if (!response.ok) throw new Error(`Download failed with status ${response.status}.`);
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      objectUrlRef.current = objectUrl;
+      const downloadLink = document.createElement("a");
+      downloadLink.href = objectUrl;
+      downloadLink.download = asset.name;
+      downloadLink.style.display = "none";
+      document.body.append(downloadLink);
+      downloadLink.click();
+      downloadLink.remove();
+      objectUrlTimerRef.current = window.setTimeout(() => {
+        URL.revokeObjectURL(objectUrl);
+        objectUrlRef.current = null;
+        objectUrlTimerRef.current = null;
+      }, 60_000);
+      setTemporaryStatus("success");
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setTemporaryStatus("error");
+    } finally {
+      if (controllerRef.current === controller) controllerRef.current = null;
+    }
+  };
+
+  const dismissToast = () => {
+    if (status === "downloading") {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      setStatus("idle");
+    }
+    setToastDismissed(true);
+  };
+
+  return (
+    <>
+      <a
+        aria-busy={status === "downloading"}
+        className="flex items-center justify-between gap-3 py-2.5 text-sm text-[#454440] transition-colors hover:text-[#4774ed]"
+        download={asset.name}
+        href={href}
+        onClick={(event) => {
+          if (
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          ) return;
+          event.preventDefault();
+          void downloadAsset();
+        }}
+      >
+        <span className="min-w-0 break-words font-medium">{asset.name}</span>
+        {formattedSize && (
+          <span className="shrink-0 text-xs text-[#9a9ba0]">{formattedSize}</span>
+        )}
+      </a>
+      {status !== "idle" && !toastDismissed && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-2 right-2 z-[100] flex w-[min(18rem,calc(100vw-1rem))] items-center gap-2 rounded-lg border border-[#e6e5e3] bg-white px-3 py-2 text-[#454440] shadow-md sm:bottom-4 sm:right-4 sm:w-[min(22rem,calc(100vw-2rem))]"
+          role="status"
+        >
+          {status === "downloading" ? (
+            <LoaderCircle aria-hidden="true" className="shrink-0 animate-spin text-[#4774ed]" size={16} />
+          ) : status === "success" ? (
+            <CheckCircle2 aria-hidden="true" className="shrink-0 text-emerald-600" size={16} />
+          ) : (
+            <CircleAlert aria-hidden="true" className="shrink-0 text-red-600" size={16} />
+          )}
+          <span
+            className="min-w-0 flex-1 truncate text-sm font-medium"
+            title={`${status === "downloading"
+              ? text.downloadingAsset
+              : status === "success"
+                ? text.downloadComplete
+                : text.downloadFailed} ${asset.name}`}
+          >
+            {status === "downloading"
+              ? text.downloadingAsset
+              : status === "success"
+                ? text.downloadComplete
+                : text.downloadFailed}
+            {" "}{asset.name}
+          </span>
+          <button
+            aria-label={text.close}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#76777c] transition-colors hover:bg-[#f2f1ef] hover:text-[#454440] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#4774ed]"
+            onClick={dismissToast}
+            title={text.close}
+            type="button"
+          >
+            <X aria-hidden="true" size={14} />
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
 function ProjectMetadata({
   project,
   language,
@@ -742,6 +926,11 @@ function ProjectMetadata({
     (first, second) =>
       new Date(second.released_at).getTime() - new Date(first.released_at).getTime(),
   )[0];
+  const releaseCount = project.changelogs.length;
+  const releasesHref = `/${language}/projects/${encodeURIComponent(projectSlug(project.name))}/release`;
+  const latestReleaseHref = latestRelease
+    ? `${releasesHref}/${releaseVersionPath(latestRelease.version)}`
+    : releasesHref;
 
   if (!hasProjectMetadata(project)) return null;
 
@@ -749,7 +938,7 @@ function ProjectMetadata({
     <section className="min-w-0">
       <h3 className={sectionHeadingClass}>{text.url}</h3>
       <a
-        className={`mt-0.5 inline-flex max-w-full min-w-0 items-center gap-1 text-[#454440] hover:text-[#1a1918] ${
+        className={`${isGalleryCard ? "mt-1" : "mt-0.5"} inline-flex max-w-full min-w-0 items-center gap-1 text-[#454440] hover:text-[#1a1918] ${
           isGalleryCard ? "text-xs" : "text-[13px]"
         }`}
         href={project.url}
@@ -779,37 +968,99 @@ function ProjectMetadata({
 
   const latestReleaseSection = latestRelease ? (
     <section className="min-w-0">
-      <h3 className={sectionHeadingClass}>{text.latestRelease}</h3>
-      <div
-        className={`mt-0.5 flex items-center gap-1.5 ${
-          isGalleryCard ? "min-w-0 flex-nowrap" : "flex-wrap"
-        }`}
-      >
-        <span
-          className={`font-medium text-[#1a1918] ${
-            isGalleryCard ? "min-w-0 flex-1 truncate text-[11px]" : "text-sm"
-          }`}
-          title={latestRelease.title || latestRelease.version}
-        >
-          {latestRelease.title || latestRelease.version}
-        </span>
-        {latestRelease.release !== "none" && (
-          <span
-            className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-medium ${
-              releaseClass[latestRelease.release]
-            }`}
+      {isGalleryCard ? (
+        <>
+          <a
+            aria-label={text.allReleases}
+            className={`${sectionHeadingClass} block w-fit focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]`}
+            href={releasesHref}
           >
-            {text.releases[latestRelease.release]}
-          </span>
-        )}
-      </div>
-      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#76777c]">
-        <span>{latestRelease.version}</span>
-        <span aria-hidden="true">·</span>
-        <time dateTime={latestRelease.released_at}>
-          {relativeTimeLabel(latestRelease.released_at, language)}
-        </time>
-      </div>
+            {text.release}
+          </a>
+          <a
+            aria-label={latestRelease.title || latestRelease.version}
+            className="mt-1 inline-flex min-w-0 max-w-full items-center gap-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+            href={latestReleaseHref}
+            title={latestRelease.title || latestRelease.version}
+          >
+            <span className="min-w-0 truncate text-[11px] font-medium leading-none text-[#1a1918]">
+              {latestRelease.title || latestRelease.version}
+            </span>
+            {latestRelease.release !== "none" && (
+              <span
+                className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-medium ${
+                  releaseClass[latestRelease.release]
+                }`}
+              >
+                {text.releases[latestRelease.release]}
+              </span>
+            )}
+          </a>
+          <a
+            className="mb-2 -mt-1 flex min-w-0 items-center gap-1.5 text-[11px] leading-none text-[#76777c] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+            href={latestReleaseHref}
+          >
+            <span>{latestRelease.version}</span>
+            <span aria-hidden="true">·</span>
+            <time className="truncate" dateTime={latestRelease.released_at}>
+              {relativeTimeLabel(latestRelease.released_at, language)}
+            </time>
+          </a>
+        </>
+      ) : (
+        <>
+          <div className="flex items-center justify-between gap-2">
+            <a
+              aria-label={text.allReleases}
+              className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#9a9ba0] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+              href={releasesHref}
+            >
+              {text.release}
+            </a>
+            <span className="text-[11px] text-[#76777c]">{releaseCount}</span>
+          </div>
+          <a
+            aria-label={latestRelease.title || latestRelease.version}
+            className="mt-1 flex min-w-0 items-center gap-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+            href={latestReleaseHref}
+            title={latestRelease.title || latestRelease.version}
+          >
+            <span className="min-w-0 truncate text-sm font-medium text-[#1a1918]">
+              {latestRelease.title || latestRelease.version}
+            </span>
+            {latestRelease.release !== "none" && (
+              <span
+                className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-medium ${
+                  releaseClass[latestRelease.release]
+                }`}
+              >
+                {text.releases[latestRelease.release]}
+              </span>
+            )}
+          </a>
+          <div className="-mt-1 flex items-baseline gap-0.5 text-[11px] text-[#76777c]">
+            <a
+              className="flex min-w-0 items-center gap-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+              href={latestReleaseHref}
+            >
+              <span>{latestRelease.version}</span>
+              <span aria-hidden="true">-</span>
+              <time className="truncate" dateTime={latestRelease.released_at}>
+                {relativeTimeLabel(latestRelease.released_at, language)}
+              </time>
+            </a>
+            {releaseCount > 1 && (
+              <a
+                aria-label={`${text.moreReleases}: ${releaseCount - 1}`}
+                className="shrink-0 text-[#4774ed] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+                href={releasesHref}
+              >
+                +{releaseCount - 1}
+              </a>
+            )}
+          </div>
+        </>
+      )}
     </section>
   ) : null;
 
@@ -845,7 +1096,11 @@ function ProjectMetadata({
   ) : null;
 
   const frameworksSection = project.framework?.length ? (
-    <section className="min-w-0">
+    <section
+      className={`min-w-0 ${
+        isGalleryCard && project.keyword?.length ? "mt-1" : ""
+      }`}
+    >
       <h3 className={sectionHeadingClass}>{text.frameworks}</h3>
       <CompactProjectTags
         items={project.framework}
@@ -917,116 +1172,225 @@ function ProjectMetadata({
   );
 }
 
-function ProjectChangelogList({
+function ProjectChangelogHistory({
   changelogs,
-  projectContributors,
+  projectName,
   language,
+  projectContributors,
   onOpenDialog,
 }: {
   changelogs: ProjectChangelog[];
-  projectContributors: Project["contributors"];
+  projectName: string;
   language: Language;
+  projectContributors: ProjectContributor[] | null;
   onOpenDialog: (dialog: ProjectInfoDialogData) => void;
 }) {
-  const [openId, setOpenId] = useState<string | null>(
+  const text = detailText[language];
+  const orderedChangelogs = useMemo(
     () =>
       [...changelogs].sort(
         (first, second) =>
           new Date(second.released_at).getTime() -
           new Date(first.released_at).getTime(),
-      )[0]?.id ?? null,
+      ),
+    [changelogs],
   );
-  const text = detailText[language];
-  const openEntry = changelogs.find((entry) => entry.id === openId);
-  const contributors =
-    openEntry?.contributors ?? projectContributors ?? [];
-  const description = openEntry
-    ? openEntry.description?.[language] || openEntry.description?.en || ""
-    : "";
+  const [activeReleaseId, setActiveReleaseId] = useState(
+    orderedChangelogs[0]?.id ?? null,
+  );
+  const [openAssetReleaseIds, setOpenAssetReleaseIds] = useState<string[]>(() =>
+    orderedChangelogs.map((entry) => entry.id),
+  );
+
+  useEffect(() => {
+    const sections = orderedChangelogs
+      .map((entry) => document.getElementById(`release-${entry.id}`))
+      .filter((section): section is HTMLElement => section !== null);
+
+    if (sections.length === 0) return;
+
+    const updateActiveRelease = () => {
+      const activationLine = window.innerHeight * 0.25;
+      const activeSection =
+        sections.reduce<HTMLElement | null>((active, section) => {
+          return section.getBoundingClientRect().top <= activationLine
+            ? section
+            : active;
+        }, null) ?? sections[0];
+
+      setActiveReleaseId(activeSection.id.slice("release-".length));
+    };
+    const observer = new IntersectionObserver(updateActiveRelease, {
+      rootMargin: "-25% 0px -70% 0px",
+      threshold: 0,
+    });
+
+    sections.forEach((section) => observer.observe(section));
+    updateActiveRelease();
+
+    return () => observer.disconnect();
+  }, [orderedChangelogs]);
 
   return (
-    <section className="pt-3 md:pt-0">
-      <div className="grid gap-x-8 gap-y-4 md:grid-cols-[minmax(190px,0.32fr)_minmax(0,1fr)]">
-        <ol className="space-y-1 md:-mt-px md:sticky md:top-0 md:self-start md:border-t md:border-[#e6e5e3] md:pt-3">
-          {changelogs.map((entry) => {
-            const isOpen = entry.id === openId;
+    <div className="grid gap-y-4 pt-0 lg:grid-cols-[minmax(190px,0.32fr)_minmax(0,1fr)] lg:pt-0">
+      <ol className="project-releases-sticky-nav hidden space-y-1 lg:-mt-px lg:sticky lg:top-16 lg:block lg:self-start lg:border-t lg:border-[#e6e5e3] lg:pt-3">
+        {orderedChangelogs.map((entry) => {
+          const isActive = entry.id === activeReleaseId;
+
+          return (
+            <li key={entry.id}>
+              <a
+                aria-current={isActive ? "location" : undefined}
+                className={`flex w-full min-w-0 rounded-md border px-2 py-1.5 text-left transition-colors ${
+                  isActive
+                    ? "border-[#d8d7d4] bg-white"
+                    : "border-transparent hover:border-[#e6e5e3] hover:bg-white"
+                }`}
+                href={`/${language}/projects/${encodeURIComponent(projectSlug(projectName))}/release/${releaseVersionPath(entry.version)}`}
+              >
+                <span
+                  className={`min-w-0 break-words text-base leading-snug text-[#1a1918] ${
+                    isActive ? "font-bold" : "font-medium"
+                  }`}
+                >
+                  {entry.title || entry.version}
+                </span>
+              </a>
+            </li>
+          );
+        })}
+      </ol>
+
+      <div className="min-w-0 lg:pt-3">
+        <div className="divide-y divide-[#e6e5e3]">
+          {orderedChangelogs.map((entry) => {
+            const description =
+              entry.description?.[language] || entry.description?.en || "";
+            const contributors = entry.contributors?.length
+              ? entry.contributors
+              : projectContributors ?? [];
 
             return (
-              <li key={entry.id}>
-                <button
-                  aria-controls={isOpen ? `changelog-${entry.id}` : undefined}
-                  aria-expanded={isOpen}
-                  className="inline-flex min-w-0 text-left"
-                  onClick={() => setOpenId(isOpen ? null : entry.id)}
-                  type="button"
-                >
-                  <span
-                    className={`min-w-0 break-words text-base leading-snug text-[#1a1918] ${
-                      isOpen ? "font-bold" : "font-medium"
-                    }`}
-                  >
-                    {entry.title || entry.version}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-
-        {openEntry && (
-          <div className="min-w-0 md:pt-3" id={`changelog-${openEntry.id}`}>
-            <div className="mb-1 flex min-w-0 items-center justify-between gap-3">
-              <div className="flex min-w-0 flex-nowrap items-center gap-2">
-                <h3 className="min-w-0 break-words text-base font-semibold leading-snug text-[#1a1918]">
-                  {openEntry.title || openEntry.version}
-                </h3>
-                {openEntry.release !== "none" && (
-                  <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${releaseClass[openEntry.release]}`}>
-                    {text.releases[openEntry.release]}
-                  </span>
+              <section
+                className="scroll-mt-6 py-4 first:pt-0 last:pb-0 lg:scroll-mt-16 lg:py-5"
+                id={`release-${entry.id}`}
+                key={entry.id}
+              >
+                <div className="mb-2 min-w-0">
+                  <div className="flex min-w-0 flex-nowrap items-center gap-1 lg:gap-2">
+                    <h3 className="min-w-0 break-words text-xl font-semibold leading-snug text-[#1a1918] lg:text-2xl">
+                      <a
+                        className="transition-colors hover:text-[#4774ed] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+                        href={`/${language}/projects/${encodeURIComponent(projectSlug(projectName))}/release/${releaseVersionPath(entry.version)}`}
+                      >
+                        {entry.title || entry.version}
+                      </a>
+                    </h3>
+                    {entry.release !== "none" && (
+                      <span
+                        className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-medium lg:px-2 lg:text-[10px] ${releaseClass[entry.release]}`}
+                      >
+                        {text.releases[entry.release]}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 min-w-0 text-xs text-[#76777c] lg:text-sm">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-1">
+                      {contributors.length > 0 && (
+                        <>
+                          <ContributorName
+                            className="font-bold text-[#454440]"
+                            contributor={contributors[0]}
+                          />
+                          {contributors.length > 1 && (
+                            <button
+                              aria-label={text.showAllContributors}
+                              className="font-bold text-[#4774ed] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+                              onClick={() =>
+                                onOpenDialog({
+                                  kind: "contributors",
+                                  items: contributors,
+                                })
+                              }
+                              type="button"
+                            >
+                              +{contributors.length - 1}
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <span>
+                        {contributors.length > 0
+                          ? text.releasedThis
+                          : text.released}
+                      </span>
+                      <span>
+                        <time dateTime={entry.released_at}>
+                          {relativeTimeLabel(entry.released_at, language)}
+                        </time>
+                        {language === "zh" && contributors.length > 0 && (
+                          <span>{text.releaseThisSuffix}</span>
+                        )}
+                        {" - "}
+                        {entry.version}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                {description && (
+                  <MarkdownContent source={description} variant="release" />
                 )}
-              </div>
-              <span className="shrink-0 text-right text-xs font-medium text-[#76777c]">
-                {openEntry.version}
-              </span>
-            </div>
-            {description && <MarkdownContent source={description} />}
-            <div className="mt-4 flex flex-col items-end border-t border-[#e6e5e3] pt-2.5 text-xs">
-              {contributors.length > 0 && (
-                <div className="flex items-center gap-1 text-right text-[#76777c]">
-                  <span>{text.updatedBy}</span>
-                  <ContributorName
-                    className="font-medium text-[#454440]"
-                    contributor={contributors[0]}
-                  />
-                  {contributors.length > 1 && (
-                    <button
-                      aria-label={text.showAllContributors}
-                      className="font-medium text-[#4774ed] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
-                      onClick={() =>
-                        onOpenDialog({
-                          kind: "contributors",
-                          items: contributors,
-                        })
-                      }
-                      type="button"
+                <div className="mt-4">
+                  <button
+                    aria-controls={`release-assets-${entry.id}`}
+                    aria-expanded={openAssetReleaseIds.includes(entry.id)}
+                    className="inline-flex items-center gap-1.5 text-sm font-medium text-[#454440] hover:text-[#4774ed] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+                    onClick={() =>
+                      setOpenAssetReleaseIds((current) =>
+                        current.includes(entry.id)
+                          ? current.filter((id) => id !== entry.id)
+                          : [...current, entry.id],
+                      )
+                    }
+                    type="button"
+                  >
+                    {openAssetReleaseIds.includes(entry.id) ? (
+                      <ChevronDown aria-hidden="true" size={16} />
+                    ) : (
+                      <ChevronRight aria-hidden="true" size={16} />
+                    )}
+                    {text.assets}
+                  </button>
+                  {openAssetReleaseIds.includes(entry.id) && (
+                    <div
+                      className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3"
+                      id={`release-assets-${entry.id}`}
                     >
-                      +{contributors.length - 1}
-                    </button>
+                      {(entry.assets?.length ?? 0) > 0 ? (
+                        <div className="col-span-full divide-y divide-[#e6e5e3] border-y border-[#e6e5e3]">
+                          {entry.assets?.map((asset, index) => (
+                            <ReleaseAssetLink
+                              asset={asset}
+                              href={releaseAssetPath(projectName, entry.version, asset.name)}
+                              key={`${asset.url}-${index}`}
+                              language={language}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="col-span-full text-sm text-[#76777c]">
+                          {text.noAssets}
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
-              )}
-              <time
-                className="mt-1.5 text-right text-xs text-[#9a9ba0]"
-                dateTime={openEntry.released_at}
-              >
-                {dateLabel(openEntry.released_at, language)}
-              </time>
-            </div>
-          </div>
-        )}
+              </section>
+            );
+          })}
+        </div>
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -1073,10 +1437,28 @@ export function ProjectDetailPage({
 
   const hasMedia = Boolean(project.primary_media || project.media.length > 0);
   const hasMetadata = hasProjectMetadata(project);
+  const latestChangelog = [...project.changelogs].sort(
+    (first, second) =>
+      new Date(second.released_at).getTime() -
+      new Date(first.released_at).getTime(),
+  )[0];
+  const latestContributors = latestChangelog?.contributors?.length
+    ? latestChangelog.contributors
+    : project.contributors ?? [];
+  const latestReleaseDescription = latestChangelog
+    ? latestChangelog.description?.[language] || latestChangelog.description?.en || ""
+    : "";
+  const latestReleaseHasSummary = Boolean(
+    latestReleaseDescription &&
+      plainMarkdownText(
+        latestReleaseDescription.replace(/!\[[^\]]*\]\([^)]*\)/g, " "),
+      ),
+  );
+  const projectContributors = project.contributors ?? [];
 
   return (
     <>
-    <article className="project-detail mx-auto w-full max-w-none px-0 pb-20 pt-3 md:px-5 md:pt-5 lg:-mt-2 lg:pt-0">
+    <article className="project-detail mx-auto w-full max-w-none px-0 pb-6 pt-2 md:px-5 md:pt-5 lg:-mt-2 lg:pt-0">
       <header className="border-b-0 pb-0 lg:border-b lg:border-[#e6e5e3] lg:pb-1">
         <div className="flex flex-col gap-0 lg:flex-row lg:items-end lg:justify-between lg:gap-3">
           <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -1096,7 +1478,7 @@ export function ProjectDetailPage({
                 <time dateTime={project.created_at}>
                   {dateLabel(project.created_at, language)}
                 </time>
-                <span aria-hidden="true">-</span>
+                <span aria-hidden="true"> - </span>
                 {project.completed_at ? (
                   <time dateTime={project.completed_at}>
                     {dateLabel(project.completed_at, language)}
@@ -1148,29 +1530,420 @@ export function ProjectDetailPage({
         )}
       </div>
 
-      <section
-        className={`mt-4 pb-3 ${
-          project.changelogs.length > 0 ? "border-b border-[#e6e5e3]" : ""
-        }`}
-      >
+      <section className="mt-4 pb-3 lg:pb-0">
         <MarkdownContent source={projectDescription(project, language)} />
+        {latestChangelog && (
+          <section className="mt-3 lg:hidden">
+            <h2 className="mb-2 text-lg font-semibold tracking-tight text-[#1a1918]">
+              {text.latestRelease}
+            </h2>
+            <div className="min-w-0">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+                <a
+                  className="min-w-0 break-words text-base font-semibold leading-5 text-[#1a1918] hover:text-[#4774ed]"
+                  href={`/${language}/projects/${encodeURIComponent(projectSlug(project.name))}/release/${releaseVersionPath(latestChangelog.version)}`}
+                >
+                  {latestChangelog.title || latestChangelog.version}
+                </a>
+                {latestChangelog.release !== "none" && (
+                  <span
+                    className={`shrink-0 rounded-full border px-1.5 py-0 text-[9px] font-medium leading-4 ${releaseClass[latestChangelog.release]}`}
+                  >
+                    {text.releases[latestChangelog.release]}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 text-xs leading-4 text-[#76777c]">
+                {latestContributors.length > 0 && (
+                  <>
+                    <ContributorName
+                      className="font-semibold text-[#454440]"
+                      contributor={latestContributors[0]}
+                    />
+                    {latestContributors.length > 1 && (
+                      <button
+                        aria-label={text.showAllContributors}
+                        className="font-semibold text-[#4774ed] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+                        onClick={() =>
+                          setDialog({
+                            kind: "contributors",
+                            items: latestContributors,
+                          })
+                        }
+                        type="button"
+                      >
+                        +{latestContributors.length - 1}
+                      </button>
+                    )}
+                  </>
+                )}
+                <span>
+                  {latestContributors.length > 0 ? text.releasedThis : text.released}
+                </span>
+                <time dateTime={latestChangelog.released_at}>
+                  {relativeTimeLabel(latestChangelog.released_at, language)}
+                </time>
+                {language === "zh" && latestContributors.length > 0 && (
+                  <span>{text.releaseThisSuffix}</span>
+                )}
+                <span>- {latestChangelog.version}</span>
+              </div>
+              {latestReleaseHasSummary && (
+                <MarkdownSummary source={latestReleaseDescription} />
+              )}
+            </div>
+          </section>
+        )}
+        <div className="mt-2 flex justify-end">
+          <div className="flex flex-col items-end gap-0.5 text-xs text-[#76777c]">
+            <div className="flex items-center gap-1">
+              {projectContributors.length > 0 ? (
+                <>
+                  <span>{text.createdBy}</span>
+                  <ContributorName
+                    className="font-medium text-[#454440]"
+                    contributor={projectContributors[0]}
+                  />
+                  {projectContributors.length > 1 && (
+                    <button
+                      aria-label={text.showAllContributors}
+                      className="font-medium text-[#4774ed] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+                      onClick={() =>
+                        setDialog({
+                          kind: "contributors",
+                          items: projectContributors,
+                        })
+                      }
+                      type="button"
+                    >
+                      +{projectContributors.length - 1}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <span>{text.created}</span>
+              )}
+            </div>
+            <time className="text-[#9a9ba0]" dateTime={project.created_at}>
+              {dateLabel(project.created_at, language)}
+            </time>
+          </div>
+        </div>
       </section>
 
-      {project.changelogs.length > 0 && (
-        <ProjectChangelogList
-          changelogs={project.changelogs}
-          key={project.id}
-          language={language}
-          onOpenDialog={setDialog}
-          projectContributors={project.contributors}
-        />
-      )}
     </article>
     <ProjectInfoDialog
       dialog={dialog}
       language={language}
       onClose={() => setDialog(null)}
     />
+    </>
+  );
+}
+
+function ProjectReleaseDetailContent({
+  entry,
+  language,
+  project,
+  onOpenDialog,
+}: {
+  entry: ProjectChangelog;
+  language: Language;
+  project: Project;
+  onOpenDialog: (dialog: ProjectInfoDialogData) => void;
+}) {
+  const text = detailText[language];
+  const [assetsOpen, setAssetsOpen] = useState(true);
+  const description =
+    entry.description?.[language] || entry.description?.en || "";
+  const contributors = entry.contributors?.length
+    ? entry.contributors
+    : project.contributors ?? [];
+
+  return (
+    <div className="min-w-0">
+      <div className="mb-2 lg:mb-3">
+        <div className="flex min-w-0 flex-nowrap items-center gap-1 lg:gap-2">
+          <h2 className="min-w-0 break-words text-xl font-semibold leading-snug text-[#1a1918] lg:text-2xl">
+            {entry.title || entry.version}
+          </h2>
+          {entry.release !== "none" && (
+            <span
+              className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-medium lg:px-2 lg:text-[10px] ${releaseClass[entry.release]}`}
+            >
+              {text.releases[entry.release]}
+            </span>
+          )}
+        </div>
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 text-xs text-[#76777c] lg:text-sm">
+          {contributors.length > 0 && (
+            <>
+              <ContributorName
+                className="font-bold text-[#454440]"
+                contributor={contributors[0]}
+              />
+              {contributors.length > 1 && (
+                <button
+                  aria-label={text.showAllContributors}
+                  className="font-bold text-[#4774ed] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+                  onClick={() =>
+                    onOpenDialog({
+                      kind: "contributors",
+                      items: contributors,
+                    })
+                  }
+                  type="button"
+                >
+                  +{contributors.length - 1}
+                </button>
+              )}
+            </>
+          )}
+          <span>
+            {contributors.length > 0 ? text.releasedThis : text.released}
+          </span>
+          <time dateTime={entry.released_at}>
+            {relativeTimeLabel(entry.released_at, language)}
+          </time>
+          {language === "zh" && contributors.length > 0 && (
+            <span>{text.releaseThisSuffix}</span>
+          )}
+          <span>- {entry.version}</span>
+        </div>
+      </div>
+      {description && (
+        <MarkdownContent source={description} variant="release-detail" />
+      )}
+      <div className="mt-4">
+        <button
+          aria-controls={`release-detail-assets-${entry.id}`}
+          aria-expanded={assetsOpen}
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-[#454440] hover:text-[#4774ed] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+          onClick={() => setAssetsOpen((open) => !open)}
+          type="button"
+        >
+          {assetsOpen ? (
+            <ChevronDown aria-hidden="true" size={16} />
+          ) : (
+            <ChevronRight aria-hidden="true" size={16} />
+          )}
+          {text.assets}
+        </button>
+        {assetsOpen && (
+          <div
+            className="mt-3"
+            id={`release-detail-assets-${entry.id}`}
+          >
+            {(entry.assets?.length ?? 0) > 0 ? (
+              <div className="divide-y divide-[#e6e5e3] border-y border-[#e6e5e3]">
+                {entry.assets?.map((asset, index) => (
+                  <ReleaseAssetLink
+                    asset={asset}
+                    href={releaseAssetPath(project.name, entry.version, asset.name)}
+                    key={`${asset.url}-${index}`}
+                    language={language}
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-[#76777c]">{text.noAssets}</p>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ProjectReleaseDetailPage({
+  language,
+  project,
+  loading,
+  error,
+  releaseVersion,
+  onBackToReleases,
+  onBackToProject,
+}: {
+  language: Language;
+  project: Project | null;
+  loading: boolean;
+  error: string | null;
+  releaseVersion: string | null;
+  onBackToReleases: () => void;
+  onBackToProject: () => void;
+}) {
+  const text = detailText[language];
+  const [dialog, setDialog] = useState<ProjectInfoDialogData | null>(null);
+
+  if (loading) {
+    return (
+      <div aria-live="polite" className="mx-auto min-h-[50vh] w-full max-w-5xl px-5 py-20 text-sm text-[#76777c]">
+        {language === "en" ? "Loading release…" : "正在加载版本…"}
+      </div>
+    );
+  }
+
+  if (error || !project) {
+    return (
+      <div className="mx-auto flex min-h-[55vh] w-full max-w-3xl flex-col items-start justify-center px-5 py-16">
+        <h1 className="text-3xl font-bold tracking-tight text-[#1a1918]">
+          {text.notFound}
+        </h1>
+        <button className="mt-6 inline-flex items-center gap-2 text-sm" onClick={onBackToProject} type="button">
+          <ArrowLeft size={14} />
+          {text.backToProject}
+        </button>
+      </div>
+    );
+  }
+
+  const selectedRelease = releaseVersion === "latest"
+    ? [...project.changelogs].sort(
+        (first, second) =>
+          new Date(second.released_at).getTime() -
+          new Date(first.released_at).getTime(),
+      )[0]
+    : project.changelogs.find((entry) => entry.version === releaseVersion);
+
+  if (!selectedRelease) {
+    return (
+      <article className="project-detail mx-auto w-full max-w-none px-0 pb-20 pt-3 md:px-5 md:pt-5 lg:-mt-2 lg:pt-0">
+        <nav aria-label={language === "en" ? "Release breadcrumb" : "版本面包屑"} className="hidden items-center gap-2 border-b border-[#e6e5e3] pb-3 text-sm text-[#76777c] lg:flex">
+          <button
+            className="font-medium text-[#454440] hover:text-[#4774ed] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+            onClick={onBackToReleases}
+            type="button"
+          >
+            {text.release}
+          </button>
+          <span aria-hidden="true">/</span>
+          <span className="text-[#1a1918]">{releaseVersion}</span>
+        </nav>
+        <p className="py-8 text-sm text-[#76777c]">
+          {language === "en" ? "Release not found." : "未找到此版本。"}
+        </p>
+      </article>
+    );
+  }
+
+  return (
+    <article className="project-detail mx-auto w-full max-w-[1120px] px-0 pb-8 pt-2 md:px-0 md:pt-5 lg:-mt-2 lg:pt-0">
+      <nav aria-label={language === "en" ? "Release breadcrumb" : "版本面包屑"} className="hidden items-center gap-2 border-b border-[#e6e5e3] pb-3 text-sm text-[#76777c] lg:flex">
+        <button
+          className="font-medium text-[#454440] hover:text-[#4774ed] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+          onClick={onBackToReleases}
+          type="button"
+        >
+          {text.release}
+        </button>
+        <span aria-hidden="true">/</span>
+        <span className="text-[#1a1918]">{selectedRelease.version}</span>
+      </nav>
+      <div className="mt-0 lg:mt-6">
+        <ProjectReleaseDetailContent
+          entry={selectedRelease}
+          language={language}
+          onOpenDialog={setDialog}
+          project={project}
+        />
+      </div>
+      <ProjectInfoDialog
+        dialog={dialog}
+        language={language}
+        onClose={() => setDialog(null)}
+      />
+    </article>
+  );
+}
+
+export function ProjectReleasesPage({
+  language,
+  project,
+  loading,
+  error,
+  releaseVersion,
+  onBackToProject,
+  onProjectsBack,
+}: {
+  language: Language;
+  project: Project | null;
+  loading: boolean;
+  error: string | null;
+  releaseVersion: string | null;
+  onBackToProject: () => void;
+  onProjectsBack: () => void;
+}) {
+  const text = detailText[language];
+  const [dialog, setDialog] = useState<ProjectInfoDialogData | null>(null);
+
+  if (loading) {
+    return (
+      <div aria-live="polite" className="mx-auto min-h-[50vh] w-full max-w-5xl px-5 py-20 text-sm text-[#76777c]">
+        {language === "en" ? "Loading releases…" : "正在加载版本…"}
+      </div>
+    );
+  }
+
+  if (error || !project) {
+    return (
+      <div className="mx-auto flex min-h-[55vh] w-full max-w-3xl flex-col items-start justify-center px-5 py-16">
+        <h1 className="text-3xl font-bold tracking-tight text-[#1a1918]">
+          {text.notFound}
+        </h1>
+        <p className="mt-3 text-[#76777c]">{text.notFoundDescription}</p>
+        <button
+          className="mt-6 inline-flex items-center gap-2 rounded-full border border-[#e6e5e3] bg-white px-4 py-2 text-sm text-[#1a1918]"
+          onClick={onProjectsBack}
+          type="button"
+        >
+          <ArrowLeft size={16} />
+          {text.back}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <article className="project-detail mx-auto w-full max-w-none px-0 pb-20 pt-2 md:px-5 md:pt-5 lg:-mt-2 lg:pt-0">
+        <header className="project-releases-sticky-header hidden border-b border-[#c9c7c3] bg-[#fbfaf8] py-2 lg:sticky lg:top-0 lg:z-10 lg:block">
+          <div className="flex items-end justify-between gap-4">
+            <h1 className="min-w-0 text-[26px] font-bold tracking-tight text-[#1a1918] sm:text-[32px] lg:leading-none">
+              <button
+                className="block max-w-full truncate text-left transition-colors hover:text-[#4774ed] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
+                onClick={onBackToProject}
+                type="button"
+              >
+                {project.name}
+              </button>
+            </h1>
+            <h2 className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#9a9ba0]">
+              {text.release}
+            </h2>
+          </div>
+        </header>
+        <div className="mt-0 lg:mt-4">
+          {project.changelogs.length > 0 ? (
+            <ProjectChangelogHistory
+              changelogs={project.changelogs}
+              key={`${project.id}-${releaseVersion ?? "all"}`}
+              language={language}
+              onOpenDialog={setDialog}
+              projectContributors={project.contributors}
+              projectName={project.name}
+            />
+          ) : (
+            <p className="py-8 text-sm text-[#76777c]">
+              {language === "en" ? "No releases yet." : "暂无版本记录。"}
+            </p>
+          )}
+        </div>
+      </article>
+      <ProjectInfoDialog
+        dialog={dialog}
+        language={language}
+        onClose={() => setDialog(null)}
+      />
     </>
   );
 }

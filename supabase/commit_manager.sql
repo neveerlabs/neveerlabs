@@ -13,6 +13,7 @@ declare
   target_project_id uuid;
   description_value jsonb;
   media_value jsonb;
+  assets_value jsonb;
   framework_value text[];
   keyword_value text[];
   applied jsonb := '[]'::jsonb;
@@ -153,6 +154,22 @@ begin
       ) then
       raise exception 'Each media item must be a URL string.';
     end if;
+    if jsonb_typeof(record_data -> 'assets') not in ('array', 'null')
+      and record_data ? 'assets' then
+      raise exception 'The assets field must be a JSON array or null.';
+    end if;
+    if jsonb_typeof(record_data -> 'assets') = 'array'
+      and exists (
+        select 1
+        from jsonb_array_elements(record_data -> 'assets') as item(value)
+        where jsonb_typeof(item.value) <> 'object'
+          or jsonb_typeof(item.value -> 'name') <> 'string'
+          or nullif(btrim(item.value ->> 'name'), '') is null
+          or jsonb_typeof(item.value -> 'url') <> 'string'
+          or nullif(btrim(item.value ->> 'url'), '') is null
+      ) then
+      raise exception 'Each asset must contain a name and URL.';
+    end if;
     if jsonb_typeof(record_data -> 'description') not in ('object', 'null')
       and record_data ? 'description' then
       raise exception 'The description field must be a JSON object.';
@@ -187,6 +204,10 @@ begin
       nullif(record_data -> 'media', 'null'::jsonb),
       '[]'::jsonb
     );
+    assets_value := coalesce(
+      nullif(record_data -> 'assets', 'null'::jsonb),
+      '[]'::jsonb
+    );
     if table_name = 'projects' then
       if jsonb_typeof(record_data -> 'framework') not in ('array', 'null')
         and record_data ? 'framework' then
@@ -215,6 +236,15 @@ begin
       if nullif(btrim(record_data ->> 'name'), '') is null then
         raise exception 'A project name is required.';
       end if;
+      if record_data ? 'footer_pin_order' then
+        if jsonb_typeof(record_data -> 'footer_pin_order') not in ('number', 'null')
+          or (
+            jsonb_typeof(record_data -> 'footer_pin_order') = 'number'
+            and (record_data ->> 'footer_pin_order') not in ('1', '2', '3', '4', '5')
+          ) then
+          raise exception 'Footer pin order must be null or an integer from 1 to 5.';
+        end if;
+      end if;
 
       if record_data -> 'keyword' is null
         or record_data -> 'keyword' = 'null'::jsonb then
@@ -237,7 +267,7 @@ begin
         insert into public.projects (
           id, name, visibility, platform, description, framework, keyword,
           primary_media, media, url, created_at, completed_at,
-          sort_order
+          sort_order, footer_pin_order
         )
         values (
           target_id,
@@ -252,10 +282,11 @@ begin
           nullif(record_data ->> 'url', ''),
           coalesce(nullif(record_data ->> 'created_at', '')::timestamptz, now()),
           nullif(record_data ->> 'completed_at', '')::timestamptz,
-          coalesce(nullif(record_data ->> 'sort_order', '')::integer, 0)
+          coalesce(nullif(record_data ->> 'sort_order', '')::integer, 0),
+          nullif(record_data ->> 'footer_pin_order', '')::smallint
         );
       else
-        update public.projects
+        update public.projects as current_project
         set
           name = btrim(record_data ->> 'name'),
           visibility = nullif(record_data ->> 'visibility', ''),
@@ -267,8 +298,13 @@ begin
           media = media_value,
           url = nullif(record_data ->> 'url', ''),
           completed_at = nullif(record_data ->> 'completed_at', '')::timestamptz,
-          sort_order = coalesce(nullif(record_data ->> 'sort_order', '')::integer, 0)
-        where id = target_id;
+          sort_order = coalesce(nullif(record_data ->> 'sort_order', '')::integer, 0),
+          footer_pin_order = case
+            when record_data ? 'footer_pin_order'
+              then nullif(record_data ->> 'footer_pin_order', '')::smallint
+            else current_project.footer_pin_order
+          end
+        where current_project.id = target_id;
 
         if not found then
           raise exception 'No project found with ID %.', target_id;
@@ -304,7 +340,7 @@ begin
 
       if operation_name = 'insert' then
         insert into public.project_changelogs (
-          id, project_id, title, version, release, description, media, released_at
+          id, project_id, title, version, release, description, media, assets, released_at
         )
         values (
           target_id,
@@ -314,6 +350,7 @@ begin
           record_data ->> 'release',
           description_value,
           media_value,
+          assets_value,
           coalesce(nullif(record_data ->> 'released_at', '')::timestamptz, now())
         );
       else
@@ -325,6 +362,7 @@ begin
           release = record_data ->> 'release',
           description = description_value,
           media = media_value,
+          assets = assets_value,
           released_at = coalesce(
             nullif(record_data ->> 'released_at', '')::timestamptz,
             now()

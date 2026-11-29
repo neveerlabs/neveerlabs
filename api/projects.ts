@@ -3,6 +3,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import type { Project } from "../src/types/projects.js";
 import { attachContributorAssignments } from "../src/server/contributor-data.js";
 import { trackDatabaseActivity } from "../src/server/database-activity.js";
+import { projectSlug } from "../src/utils/projectSlug.js";
 
 interface ApiRequest {
   method?: string;
@@ -50,17 +51,36 @@ export async function handleProjectsRequest(
       request.url ?? "/api/projects",
       `https://${request.headers.host ?? "localhost"}`,
     );
+    if (requestUrl.searchParams.get("footer") === "pinned") {
+      response.setHeader("Cache-Control", "no-store");
+      const { data: pinnedProjects, error: pinnedProjectsError } = await supabase
+        .from("projects")
+        .select("id, name, footer_pin_order")
+        .eq("visibility", "public")
+        .not("footer_pin_order", "is", null)
+        .order("footer_pin_order", { ascending: true });
+
+      if (pinnedProjectsError) throw pinnedProjectsError;
+      response.status(200).json(pinnedProjects ?? []);
+      return;
+    }
+
     const name = requestUrl.searchParams.get("name");
 
     if (name !== null) {
-      const { data: project, error: projectError } = await supabase
+      const { data: projects, error: projectError } = await supabase
         .from("projects")
         .select("*")
-        .eq("visibility", "public")
-        .ilike("name", name)
-        .maybeSingle();
+        .eq("visibility", "public");
 
       if (projectError) throw projectError;
+      const requestedName = name.trim();
+      const requestedSlug = projectSlug(requestedName).toLowerCase();
+      const project = (projects ?? []).find((candidate) =>
+        candidate.name === requestedName ||
+        candidate.name.toLowerCase() === requestedName.toLowerCase() ||
+        projectSlug(candidate.name).toLowerCase() === requestedSlug
+      );
       if (!project) {
         response.status(404).json({ error: "Project not found." });
         return;
