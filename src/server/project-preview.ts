@@ -94,7 +94,6 @@ export async function handleProjectPreviewRequest(
     const { data: projects, error } = await supabase
       .from("projects")
       .select("name,description,primary_media")
-      .eq("visibility", "public");
     if (error) throw error;
 
     const requestedSlug = projectSlug(projectName).toLowerCase();

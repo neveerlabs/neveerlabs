@@ -10,8 +10,9 @@ Untuk **database yang sudah digunakan**, jangan jalankan file setup ini secara o
 
 Untuk release dengan file unduhan dan pin proyek di footer:
 1. Migrasi `migrations/20261129190000_add_release_assets.sql` menambahkan kolom JSON `assets` pada `project_changelogs` dan menyertakan asset dalam pembersihan media saat project atau release dihapus.
-2. Migrasi `migrations/20261129200000_add_footer_project_pins.sql` menambahkan kolom urutan pin footer; database membatasi pin hingga lima project publik.
+2. Migrasi `migrations/20261129200000_add_footer_project_pins.sql` menambahkan kolom urutan pin footer; database membatasi pin hingga lima project dengan visibility `public` atau `private`.
 3. Jalankan ulang seluruh `commit_manager.sql` setelah migrasi agar fungsi atomik `apply_projects_commit` menyimpan dan memperbarui kolom `assets` serta urutan pin footer.
+4. Untuk database yang sudah menerapkan migrasi pin footer, jalankan `migrations/20261130222300_allow_private_footer_pins.sql` agar project `private` dapat ikut dipin.
 
 Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan pembacaan melalui API server. Vercel Cron memeriksa status harian; setelah 5 hari tanpa aktivitas nyata, fungsi membuat lalu langsung menghapus baris pulse di `public.cache`, sambil menyimpan waktu keepalive terakhir. Atur `CRON_SECRET` di environment **Production** Vercel agar endpoint terjadwal dapat diautentikasi. Ini adalah mekanisme best-effort, bukan jaminan dari Supabase bahwa project tidak akan dipause.
 
@@ -36,7 +37,7 @@ Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan 
 | `created_at` | Gunakan nilai bawaan waktu sekarang. Jika Table Editor meminta nilai, isi tanggal dan waktu saat ini. |
 | `completed_at` | Opsional. Kosongkan jika proyek masih berjalan atau tanggal selesai tidak diketahui. |
 | `sort_order` | Gunakan nilai bawaan `0`; angka lebih kecil tampil lebih dahulu. |
-| `footer_pin_order` | Biarkan kosong untuk tidak menyematkan proyek. Pengaturan pin tersedia lewat tombol **Pin/Unpin** di editor admin dan dibatasi maksimal lima proyek publik. |
+| `footer_pin_order` | Biarkan kosong untuk tidak menyematkan proyek. Pengaturan pin tersedia lewat tombol **Pin/Unpin** di editor admin dan dibatasi maksimal lima proyek dengan visibility `public` atau `private`. |
 
 Di Table Editor, kolom `framework` dan `keyword` bertipe `_text`; gunakan format array JSON seperti `["React","TypeScript"]`, bukan `React, TypeScript` atau `{React}`. Untuk kolom JSON, `NULL` huruf besar bukan JSON yang valid: biarkan kolom kosong atau gunakan `null` huruf kecil. Untuk `contributors` tanpa data, gunakan `[]`; setiap item hanya menyimpan `name` dan `url` opsional.
 

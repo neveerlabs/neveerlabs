@@ -56,7 +56,7 @@ export async function handleProjectsRequest(
       const { data: pinnedProjects, error: pinnedProjectsError } = await supabase
         .from("projects")
         .select("id, name, footer_pin_order")
-        .eq("visibility", "public")
+        .in("visibility", ["public", "private"])
         .not("footer_pin_order", "is", null)
         .order("footer_pin_order", { ascending: true });
 
@@ -70,8 +70,7 @@ export async function handleProjectsRequest(
     if (name !== null) {
       const { data: projects, error: projectError } = await supabase
         .from("projects")
-        .select("*")
-        .eq("visibility", "public");
+        .select("*");
 
       if (projectError) throw projectError;
       const requestedName = name.trim();
@@ -113,7 +112,6 @@ export async function handleProjectsRequest(
     const { data: projects, error: projectsError } = await supabase
       .from("projects")
       .select("*")
-      .eq("visibility", "public")
       .order("sort_order", { ascending: true })
       .order("created_at", { ascending: false });
 

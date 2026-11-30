@@ -115,8 +115,7 @@ export async function handleReleaseArchiveRequest(
       });
       const { data: projects, error: projectError } = await supabase
         .from("projects")
-        .select("id,name,visibility,primary_media,media")
-        .eq("visibility", "public");
+        .select("id,name,primary_media,media");
       if (projectError) throw projectError;
       const project = (projects ?? []).find(
         (candidate) => projectSlug(candidate.name).toLowerCase() === projectSlugValue.toLowerCase(),
@@ -203,8 +202,7 @@ export async function handleReleaseArchiveRequest(
       });
       const { data: projects, error: projectError } = await supabase
         .from("projects")
-        .select("id,name,visibility")
-        .eq("visibility", "public");
+        .select("id,name");
       if (projectError) throw projectError;
       const project = (projects ?? []).find(
         (candidate) => projectSlug(candidate.name).toLowerCase() === projectSlugValue.toLowerCase(),
@@ -297,8 +295,7 @@ export async function handleReleaseArchiveRequest(
     });
     const { data: projects, error: projectError } = await supabase
       .from("projects")
-      .select("id,name,visibility")
-      .eq("visibility", "public");
+      .select("id,name");
     if (projectError) throw projectError;
     const project = (projects ?? []).find(
       (candidate) =>

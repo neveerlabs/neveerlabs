@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { Language, Project, ProjectPlatform } from "../types/projects";
 import { isVideoMedia, MediaThumbnail } from "../components/MediaThumbnail";
+import { MarkdownSummary } from "../components/MarkdownContent";
 import { projectSlug, projectMediaPath } from "../utils/projectSlug";
 import { plainMarkdownText } from "../utils/markdownText";
 
@@ -136,9 +137,9 @@ function ProjectCard({
               </span>
             )}
           </div>
-          <p className="relative top-0.5 mt-0 w-full max-w-none line-clamp-3 text-[13px] leading-relaxed text-white/80 lg:top-0 lg:mt-0.5">
-            {descriptionPreview}
-          </p>
+          <div className="relative top-0.5 mt-0 w-full max-w-none lg:top-0 lg:mt-0.5">
+            <MarkdownSummary source={description} variant="project-card" />
+          </div>
         </div>
       </a>
     </article>

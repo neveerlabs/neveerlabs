@@ -545,6 +545,36 @@ const summaryComponents: Components = {
   video: () => null,
 };
 
+const projectCardSummaryComponents: Components = {
+  ...summaryComponents,
+  a: ({ children }) => (
+    <span className="font-medium text-white underline decoration-white/50 underline-offset-2">
+      {children}
+    </span>
+  ),
+  blockquote: ({ children }) => (
+    <span className="italic text-white/70">{children} </span>
+  ),
+  h1: ({ children }) => (
+    <span className="mr-1 font-bold text-white">{children} </span>
+  ),
+  h2: ({ children }) => (
+    <span className="mr-1 font-bold text-white">{children} </span>
+  ),
+  h3: ({ children }) => (
+    <span className="mr-1 font-semibold text-white">{children} </span>
+  ),
+  h4: ({ children }) => (
+    <span className="mr-1 font-semibold text-white">{children} </span>
+  ),
+  h5: ({ children }) => (
+    <span className="mr-1 font-semibold text-white">{children} </span>
+  ),
+  h6: ({ children }) => (
+    <span className="mr-1 font-semibold text-white/80">{children} </span>
+  ),
+};
+
 const releaseHeadingClasses =
   "[&>h1]:mb-2 [&>h1]:mt-5 [&>h1]:text-base lg:[&>h1]:mb-3 lg:[&>h1]:mt-6 lg:[&>h1]:text-lg " +
   "[&>h2]:mb-2 [&>h2]:mt-4 [&>h2]:text-[15px] lg:[&>h2]:mb-3 lg:[&>h2]:mt-5 lg:[&>h2]:text-base " +
@@ -582,11 +612,24 @@ export function MarkdownContent({
   );
 }
 
-export function MarkdownSummary({ source }: { source: string }) {
+export function MarkdownSummary({
+  source,
+  variant = "default",
+}: {
+  source: string;
+  variant?: "default" | "project-card";
+}) {
+  const isProjectCard = variant === "project-card";
   return (
-    <div className="line-clamp-2 min-w-0 break-words text-xs leading-4 text-[#76777c]">
+    <div
+      className={
+        isProjectCard
+          ? "line-clamp-3 min-w-0 break-words text-[13px] leading-relaxed text-white/80"
+          : "line-clamp-2 min-w-0 break-words text-xs leading-4 text-[#76777c]"
+      }
+    >
       <ReactMarkdown
-        components={summaryComponents}
+        components={isProjectCard ? projectCardSummaryComponents : summaryComponents}
         rehypePlugins={[
           rehypeRaw,
           rehypeSafeStyles,
