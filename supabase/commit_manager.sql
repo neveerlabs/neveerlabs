@@ -11,6 +11,7 @@ declare
   record_data jsonb;
   target_id uuid;
   target_project_id uuid;
+  missing_contributor_id uuid;
   description_value jsonb;
   media_value jsonb;
   assets_value jsonb;
@@ -311,6 +312,24 @@ begin
         end if;
       end if;
 
+      select item.value::uuid
+      into missing_contributor_id
+      from jsonb_array_elements_text(
+        coalesce(nullif(record_data -> 'contributors', 'null'::jsonb), '[]'::jsonb)
+      ) with ordinality as item(value, ordinality)
+      where not exists (
+        select 1
+        from public.contributors as contributor
+        where contributor.id = item.value::uuid
+      )
+      order by item.ordinality
+      limit 1;
+      if missing_contributor_id is not null then
+        raise exception
+          'Contributor ID % does not exist. Refresh admin data and select a current contributor.',
+          missing_contributor_id;
+      end if;
+
       delete from public.project_contributors
       where project_id = target_id;
       insert into public.project_contributors (project_id, contributor_id, position)
@@ -372,6 +391,24 @@ begin
         if not found then
           raise exception 'No changelog found with ID %.', target_id;
         end if;
+      end if;
+
+      select item.value::uuid
+      into missing_contributor_id
+      from jsonb_array_elements_text(
+        coalesce(nullif(record_data -> 'contributors', 'null'::jsonb), '[]'::jsonb)
+      ) with ordinality as item(value, ordinality)
+      where not exists (
+        select 1
+        from public.contributors as contributor
+        where contributor.id = item.value::uuid
+      )
+      order by item.ordinality
+      limit 1;
+      if missing_contributor_id is not null then
+        raise exception
+          'Contributor ID % does not exist. Refresh admin data and select a current contributor.',
+          missing_contributor_id;
       end if;
 
       delete from public.changelog_contributors
