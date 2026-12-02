@@ -36,6 +36,7 @@ type Page =
   | "blog"
   | "privacy"
   | "terms"
+  | "help"
   | "not-found";
 type PageNavigationHandler = (
   event: MouseEvent<HTMLAnchorElement>,
@@ -45,8 +46,13 @@ type PageNavigationHandler = (
 
 function isUnderDevelopmentPage(
   page: Page,
-): page is "blog" | "privacy" | "terms" {
-  return page === "blog" || page === "privacy" || page === "terms";
+): page is "blog" | "privacy" | "terms" | "help" {
+  return (
+    page === "blog" ||
+    page === "privacy" ||
+    page === "terms" ||
+    page === "help"
+  );
 }
 
 const slideDirections = [
@@ -113,7 +119,8 @@ function getPageFromPathname(pathname: string): Page {
   return pageSegment === "about" ||
     pageSegment === "blog" ||
     pageSegment === "privacy" ||
-    pageSegment === "terms"
+    pageSegment === "terms" ||
+    pageSegment === "help"
     ? pageSegment
     : "not-found";
 }
@@ -274,6 +281,7 @@ const pageTitles: Record<Language, Record<Page, string>> = {
     blog: "Blog — neverlabs",
     privacy: "Privacy — neverlabs",
     terms: "Terms — neverlabs",
+    help: "Help center — neverlabs",
     "not-found": "Page not found — neverlabs",
   },
   zh: {
@@ -285,6 +293,7 @@ const pageTitles: Record<Language, Record<Page, string>> = {
     blog: "博客 — neverlabs",
     privacy: "隐私 — neverlabs",
     terms: "条款 — neverlabs",
+    help: "帮助中心 — neverlabs",
     "not-found": "页面未找到 — neverlabs",
   },
 };
@@ -382,7 +391,7 @@ const aboutCopy: Record<Language, AboutPageCopy> = {
 const pageCopy: Record<
   Language,
   Record<
-    "projects" | "blog" | "privacy" | "terms",
+    "projects" | "blog" | "privacy" | "terms" | "help",
     { title: string; description: string[]; emptyState?: string }
   >
 > = {
@@ -406,6 +415,10 @@ const pageCopy: Record<
       title: "Terms",
       description: ["This section is still under development."],
     },
+    help: {
+      title: "Help center",
+      description: ["This section is still under development."],
+    },
   },
   zh: {
     projects: {
@@ -425,6 +438,10 @@ const pageCopy: Record<
     },
     terms: {
       title: "条款",
+      description: ["此部分仍在开发中。"],
+    },
+    help: {
+      title: "帮助中心",
       description: ["此部分仍在开发中。"],
     },
   },
@@ -1731,18 +1748,32 @@ function PortfolioApp() {
         </div>
 
         <div className="footer-bottom">
-          <span>© 2026 Neverlabs. All rights reserved.</span>
+          <span>
+            <span className="footer-bottom-desktop">
+              © 2026 Neverlabs · Operating since 2026. All rights reserved.
+            </span>
+            <span className="footer-bottom-mobile">© 2026 Neverlabs. All rights reserved.</span>
+          </span>
           <a
             href={privacyUrl}
             onClick={(event) => handleNavigationClick(event, "privacy")}
           >
-            Privacy
+            <span className="footer-bottom-desktop">Privacy Policy</span>
+            <span className="footer-bottom-mobile">Privacy</span>
           </a>
           <a
             href={termsUrl}
             onClick={(event) => handleNavigationClick(event, "terms")}
           >
-            Terms
+            <span className="footer-bottom-desktop">Terms of Service</span>
+            <span className="footer-bottom-mobile">Terms</span>
+          </a>
+          <a
+            className="footer-bottom-help"
+            href={getLocalizedPath(language, "help")}
+            onClick={(event) => handleNavigationClick(event, "help")}
+          >
+            Help center
           </a>
         </div>
       </footer>

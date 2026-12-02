@@ -414,6 +414,36 @@ a.footer-link:hover {
   color: var(--blue);
 }
 
+.footer-bottom-desktop {
+  display: none;
+}
+
+.footer-bottom-help {
+  display: none;
+}
+
+@media (min-width: 1001px) {
+  .footer-bottom {
+    justify-content: flex-start;
+  }
+
+  .footer-bottom a:first-of-type {
+    margin-left: auto;
+  }
+
+  .footer-bottom-desktop {
+    display: inline;
+  }
+
+  .footer-bottom-help {
+    display: inline;
+  }
+
+  .footer-bottom-mobile {
+    display: none;
+  }
+}
+
 .page-zh {
   font-family:
     "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB",
@@ -621,6 +651,33 @@ a.footer-link:hover {
   .site-footer {
     width: calc(100vw - 16px);
     margin-left: calc((100% - (100vw - 16px)) / 2);
+  }
+
+  .footer-bottom {
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    white-space: normal;
+  }
+
+  .footer-bottom > span {
+    flex: 0 0 100%;
+    text-align: center;
+  }
+
+  .footer-bottom a {
+    white-space: nowrap;
+  }
+
+  .footer-bottom-desktop {
+    display: inline;
+  }
+
+  .footer-bottom-mobile {
+    display: none;
+  }
+
+  .footer-bottom-help {
+    display: inline;
   }
 
   .about-page {
