@@ -278,26 +278,6 @@ a {
   margin-top: 0;
 }
 
-.page-blog > .home-content {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-}
-
-.page-blog .blog-page-section {
-  flex: 1;
-  min-height: 0;
-  margin-top: 0;
-}
-
-.page-blog > .site-footer {
-  flex: 0 0 auto;
-}
-
-.page-blog > .section-rule.home-footer-rule {
-  margin-top: 0;
-}
-
 .footer-grid {
   display: grid;
   min-height: 210px;

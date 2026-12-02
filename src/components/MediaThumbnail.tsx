@@ -24,6 +24,8 @@ export function MediaThumbnail({
   centerPlayIcon = false,
   fit = "cover",
   contentClassName = "",
+  loading = "lazy",
+  preload = "metadata",
   onPreviewClick,
 }: {
   url: string;
@@ -32,6 +34,8 @@ export function MediaThumbnail({
   centerPlayIcon?: boolean;
   fit?: "cover" | "contain";
   contentClassName?: string;
+  loading?: "eager" | "lazy";
+  preload?: "none" | "metadata" | "auto";
   onPreviewClick?: () => void;
 }) {
   const frameClassName = fit === "contain"
@@ -50,7 +54,7 @@ export function MediaThumbnail({
           controls={controls}
           muted={!controls}
           playsInline
-          preload="metadata"
+          preload={preload}
           src={controls ? url : `${url}#t=0.5`}
         />
         {!controls && (
@@ -98,7 +102,8 @@ export function MediaThumbnail({
     <img
       alt="Project preview"
       className={`${mediaClassName} ${onPreviewClick ? "cursor-zoom-in" : ""} ${fit === "cover" ? className : ""}`}
-      loading="lazy"
+      decoding="async"
+      loading={loading}
       onClick={onPreviewClick}
       src={url}
     />

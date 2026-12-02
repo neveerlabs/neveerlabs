@@ -34,12 +34,20 @@ type Page =
   | "project-detail"
   | "project-releases"
   | "blog"
+  | "privacy"
+  | "terms"
   | "not-found";
 type PageNavigationHandler = (
   event: MouseEvent<HTMLAnchorElement>,
   page: Page,
   projectName?: string,
 ) => void;
+
+function isUnderDevelopmentPage(
+  page: Page,
+): page is "blog" | "privacy" | "terms" {
+  return page === "blog" || page === "privacy" || page === "terms";
+}
 
 const slideDirections = [
   {
@@ -102,7 +110,10 @@ function getPageFromPathname(pathname: string): Page {
   }
   if (segments.length !== projectOffset + 1) return "not-found";
   if (pageSegment === "404") return "not-found";
-  return pageSegment === "about" || pageSegment === "blog"
+  return pageSegment === "about" ||
+    pageSegment === "blog" ||
+    pageSegment === "privacy" ||
+    pageSegment === "terms"
     ? pageSegment
     : "not-found";
 }
@@ -261,6 +272,8 @@ const pageTitles: Record<Language, Record<Page, string>> = {
     "project-detail": "Project — neverlabs",
     "project-releases": "Project releases — neverlabs",
     blog: "Blog — neverlabs",
+    privacy: "Privacy — neverlabs",
+    terms: "Terms — neverlabs",
     "not-found": "Page not found — neverlabs",
   },
   zh: {
@@ -270,6 +283,8 @@ const pageTitles: Record<Language, Record<Page, string>> = {
     "project-detail": "项目 — neverlabs",
     "project-releases": "项目版本 — neverlabs",
     blog: "博客 — neverlabs",
+    privacy: "隐私 — neverlabs",
+    terms: "条款 — neverlabs",
     "not-found": "页面未找到 — neverlabs",
   },
 };
@@ -366,7 +381,10 @@ const aboutCopy: Record<Language, AboutPageCopy> = {
 
 const pageCopy: Record<
   Language,
-  Record<"projects" | "blog", { title: string; description: string[]; emptyState?: string }>
+  Record<
+    "projects" | "blog" | "privacy" | "terms",
+    { title: string; description: string[]; emptyState?: string }
+  >
 > = {
   en: {
     projects: {
@@ -378,6 +396,14 @@ const pageCopy: Record<
     },
     blog: {
       title: "Notes from Neverlabs",
+      description: ["This section is still under development."],
+    },
+    privacy: {
+      title: "Privacy",
+      description: ["This section is still under development."],
+    },
+    terms: {
+      title: "Terms",
       description: ["This section is still under development."],
     },
   },
@@ -393,14 +419,19 @@ const pageCopy: Record<
       title: "Neverlabs 笔记",
       description: ["此部分仍在开发中。"],
     },
+    privacy: {
+      title: "隐私",
+      description: ["此部分仍在开发中。"],
+    },
+    terms: {
+      title: "条款",
+      description: ["此部分仍在开发中。"],
+    },
   },
 };
 
 const githubProfile = "https://github.com/neveerlabs/";
 const emailAddress = "mailto:neverlabs4@gmail.com";
-const privacyHref = `${emailAddress}?subject=Privacy`;
-const termsHref = `${emailAddress}?subject=Terms`;
-
 type ContactIconProps = SVGProps<SVGSVGElement> & { size?: number | string };
 
 function ThreadsIcon({ size = 24, ...props }: ContactIconProps) {
@@ -885,9 +916,8 @@ function PageSections({
   onReleasesBack: () => void;
   onProjectsBack: () => void;
 }) {
-  const sectionClass = page === "blog"
-    ? "blog-page-section mx-auto flex w-full max-w-4xl flex-col items-center justify-center px-5 py-4 text-center md:px-8"
-    : "mx-auto flex min-h-[calc(100vh-88px)] w-full max-w-4xl -translate-y-8 flex-col items-center justify-center px-5 py-10 text-center md:min-h-[calc(100vh-95px)] md:-translate-y-10 md:px-8 md:py-24";
+  const sectionClass =
+    "mx-auto flex min-h-[calc(100vh-88px)] w-full max-w-4xl -translate-y-8 flex-col items-center justify-center px-5 py-10 text-center md:min-h-[calc(100vh-95px)] md:-translate-y-10 md:px-8 md:py-24";
   const isProjectContentPage =
     page === "projects" ||
     page === "project-detail" ||
@@ -970,6 +1000,19 @@ function PageSections({
   }
 
   const text = pageCopy[language][page];
+
+  if (isUnderDevelopmentPage(page)) {
+    return (
+      <section
+        aria-label={text.title}
+        className="under-development-page-section mx-auto flex min-h-[calc(100vh-190px)] w-full max-w-3xl items-center justify-center px-5 py-16 text-center md:min-h-[calc(100vh-200px)]"
+      >
+        <p className="text-xl font-medium text-[#76777c] md:text-2xl">
+          {text.description.join(" ")}
+        </p>
+      </section>
+    );
+  }
 
   return (
     <div className="home-content w-full bg-[#faf9f8]">
@@ -1099,7 +1142,9 @@ function PortfolioApp() {
               ? language === "en"
                 ? "Explore projects and software experiments by Neverlabs."
                 : "探索 Neverlabs 的项目与软件实验。"
-              : pageCopy[language].blog.description.join(" ");
+                : isUnderDevelopmentPage(currentPage)
+                  ? pageCopy[language][currentPage].description.join(" ")
+                  : "";
     const canonicalPath = getLocalizedPath(
       language,
       currentPage,
@@ -1504,12 +1549,13 @@ function PortfolioApp() {
   const aboutUrl = getLocalizedPath(language, "about");
   const projectsUrl = getLocalizedPath(language, "projects");
   const blogUrl = getLocalizedPath(language, "blog");
+  const privacyUrl = getLocalizedPath(language, "privacy");
+  const termsUrl = getLocalizedPath(language, "terms");
   const pageClassName = [
     "page",
     isChinese && "page-zh",
     currentPage === "projects" && "page-projects",
     currentPage === "about" && "page-about",
-    currentPage === "blog" && "page-blog",
     currentPage === "not-found" && "page-error",
   ]
     .filter(Boolean)
@@ -1679,8 +1725,18 @@ function PortfolioApp() {
 
         <div className="footer-bottom">
           <span>© 2026 Neverlabs. All rights reserved.</span>
-          <a href={privacyHref}>Privacy</a>
-          <a href={termsHref}>Terms</a>
+          <a
+            href={privacyUrl}
+            onClick={(event) => handleNavigationClick(event, "privacy")}
+          >
+            Privacy
+          </a>
+          <a
+            href={termsUrl}
+            onClick={(event) => handleNavigationClick(event, "terms")}
+          >
+            Terms
+          </a>
         </div>
       </footer>
     </main>

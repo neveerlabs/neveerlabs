@@ -23,6 +23,11 @@ const platforms: Array<ProjectPlatform | "all"> = [
   "other",
 ];
 
+const desktopHoverMediaQuery =
+  "(min-width: 1024px) and (hover: hover) and (pointer: fine)";
+const projectMediaSlideIntervalMs = 1800;
+const projectMediaSlideDurationMs = 650;
+
 const labels = {
   en: {
     title: "Projects",
@@ -85,18 +90,126 @@ function ProjectCard({
   project,
   language,
   onNavigate,
+  priority,
 }: {
   project: Project;
   language: Language;
   onNavigate: (name: string) => void;
+  priority: boolean;
 }) {
   const href = `/${language}/projects/${encodeURIComponent(projectSlug(project.name))}`;
   const description = projectDescription(project, language);
   const descriptionPreview = plainMarkdownText(description, project.name);
-  const hasVideoPrimaryMedia =
-    Boolean(project.primary_media) && isVideoMedia(project.primary_media ?? "");
+  const projectMedia = [
+    ...new Set([project.primary_media, ...project.media].filter(
+      (url): url is string => Boolean(url),
+    )),
+  ];
+  const [activeMediaIndex, setActiveMediaIndex] = useState(0);
+  const [isMediaSlideshowActive, setIsMediaSlideshowActive] = useState(false);
+  const [isTrackTransitionEnabled, setIsTrackTransitionEnabled] = useState(true);
+  const slideshowIntervalRef = useRef<number | null>(null);
+  const activeMediaIndexRef = useRef(0);
+  const transitionResetFrameRef = useRef<number | null>(null);
+  const preloadedMediaRef = useRef(
+    new Map<string, HTMLImageElement | HTMLVideoElement>(),
+  );
+  const activeMediaIndexInRange = Math.min(
+    projectMedia.length ? activeMediaIndex % projectMedia.length : 0,
+    Math.max(0, projectMedia.length - 1),
+  );
+  const activeMedia =
+    project.primary_media || isMediaSlideshowActive
+      ? projectMedia[activeMediaIndexInRange]
+      : undefined;
+  const mediaSlides = projectMedia.length > 1
+    ? [...projectMedia, projectMedia[0]]
+    : projectMedia;
+
+  function preloadProjectMedia() {
+    for (const media of projectMedia) {
+      const url = projectMediaPath(project.name, media);
+      if (preloadedMediaRef.current.has(url)) continue;
+
+      if (isVideoMedia(media)) {
+        const video = document.createElement("video");
+        video.preload = "metadata";
+        video.src = `${url}#t=0.5`;
+        video.load();
+        preloadedMediaRef.current.set(url, video);
+      } else {
+        const image = new Image();
+        image.decoding = "async";
+        image.src = url;
+        preloadedMediaRef.current.set(url, image);
+      }
+    }
+  }
+
+  function resetMediaTrack() {
+    setIsTrackTransitionEnabled(false);
+    activeMediaIndexRef.current = 0;
+    setActiveMediaIndex(0);
+
+    if (transitionResetFrameRef.current !== null) {
+      window.cancelAnimationFrame(transitionResetFrameRef.current);
+    }
+    transitionResetFrameRef.current = window.requestAnimationFrame(() => {
+      setIsTrackTransitionEnabled(true);
+      transitionResetFrameRef.current = null;
+    });
+  }
+
+  function stopMediaSlideshow() {
+    if (slideshowIntervalRef.current !== null) {
+      window.clearInterval(slideshowIntervalRef.current);
+      slideshowIntervalRef.current = null;
+    }
+    resetMediaTrack();
+    setIsMediaSlideshowActive(false);
+  }
+
+  function startMediaSlideshow() {
+    if (
+      projectMedia.length < 2 ||
+      !window.matchMedia(desktopHoverMediaQuery).matches ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+      slideshowIntervalRef.current !== null
+    ) {
+      return;
+    }
+
+    preloadProjectMedia();
+    setIsMediaSlideshowActive(true);
+    slideshowIntervalRef.current = window.setInterval(() => {
+      if (activeMediaIndexRef.current >= projectMedia.length) {
+        resetMediaTrack();
+        return;
+      }
+
+      const nextIndex = activeMediaIndexRef.current + 1;
+      activeMediaIndexRef.current = nextIndex;
+      setActiveMediaIndex(nextIndex);
+    }, projectMediaSlideIntervalMs);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (slideshowIntervalRef.current !== null) {
+        window.clearInterval(slideshowIntervalRef.current);
+      }
+      if (transitionResetFrameRef.current !== null) {
+        window.cancelAnimationFrame(transitionResetFrameRef.current);
+      }
+    };
+  }, []);
+
   return (
-    <article className="group relative isolate aspect-[4/3] overflow-hidden rounded-2xl border border-[#e6e5e3] bg-[#f3f2ef] shadow-[0_6px_18px_rgba(26,25,24,0.05)] lg:rounded-[20px] lg:shadow-[0_8px_24px_rgba(26,25,24,0.07)]">
+    <article
+      className="group relative isolate aspect-[4/3] overflow-hidden rounded-2xl border border-[#e6e5e3] bg-[#f3f2ef] shadow-[0_6px_18px_rgba(26,25,24,0.05)] lg:rounded-[20px] lg:shadow-[0_8px_24px_rgba(26,25,24,0.07)]"
+      onMouseEnter={startMediaSlideshow}
+      onMouseLeave={stopMediaSlideshow}
+    >
       <a
         aria-label={`${project.name}: ${descriptionPreview}`}
         className="absolute inset-0 z-10"
@@ -106,14 +219,34 @@ function ProjectCard({
           onNavigate(project.name);
         }}
       >
-        {project.primary_media ? (
-          <div
-            className={`absolute inset-0 overflow-hidden ${hasVideoPrimaryMedia ? "" : "transition-transform duration-500 group-hover:scale-[1.03]"}`}
-          >
-            <MediaThumbnail
-              className="h-full w-full"
-              url={projectMediaPath(project.name, project.primary_media)}
-            />
+        {activeMedia ? (
+          <div className="absolute inset-0 overflow-hidden">
+            <div
+              className={`flex h-full w-full ${isTrackTransitionEnabled ? "transition-transform ease-[cubic-bezier(0.22,1,0.36,1)]" : ""}`}
+              style={{
+                transform: `translateX(-${activeMediaIndex * 100}%)`,
+                transitionDuration: `${projectMediaSlideDurationMs}ms`,
+              }}
+            >
+              {mediaSlides.map((media, index) => {
+                const isActive = index === activeMediaIndex;
+                const isVideo = isVideoMedia(media);
+                return (
+                  <div
+                    aria-hidden={!isActive}
+                    className={`h-full w-full shrink-0 overflow-hidden ${isVideo ? "" : "transition-transform duration-500 group-hover:scale-[1.03]"}`}
+                    key={`${media}-${index}`}
+                  >
+                    <MediaThumbnail
+                      className="h-full w-full"
+                      loading={isActive && priority ? "eager" : "lazy"}
+                      preload={isActive ? "metadata" : "none"}
+                      url={projectMediaPath(project.name, media)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
           </div>
         ) : (
           <div
@@ -479,11 +612,12 @@ export function ProjectsPage({
       {filteredProjects.length > 0 ? (
         <>
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:mt-7 lg:grid-cols-3 lg:gap-5 lg:overflow-x-clip">
-            {visibleProjects.map((project) => (
+            {visibleProjects.map((project, index) => (
               <ProjectCard
                 key={project.id}
                 language={language}
                 onNavigate={onNavigate}
+                priority={index < 3}
                 project={project}
               />
             ))}

@@ -1017,7 +1017,6 @@ function ProjectMetadata({
             >
               {text.release}
             </a>
-            <span className="text-[11px] text-[#76777c]">{releaseCount}</span>
           </div>
           <a
             aria-label={latestRelease.title || latestRelease.version}
