@@ -220,7 +220,10 @@ function ProjectCard({
         }}
       >
         {activeMedia ? (
-          <div className="absolute inset-0 overflow-hidden">
+          <div
+            className="absolute inset-0 overflow-hidden"
+            style={{ clipPath: "inset(0)" }}
+          >
             <div
               className={`flex h-full w-full ${isTrackTransitionEnabled ? "transition-transform ease-[cubic-bezier(0.22,1,0.36,1)]" : ""}`}
               style={{
@@ -234,11 +237,16 @@ function ProjectCard({
                 return (
                   <div
                     aria-hidden={!isActive}
-                    className={`h-full w-full shrink-0 overflow-hidden ${isVideo ? "" : "transition-transform duration-500 group-hover:scale-[1.03]"}`}
+                    className="h-full w-full shrink-0 overflow-hidden"
                     key={`${media}-${index}`}
                   >
                     <MediaThumbnail
                       className="h-full w-full"
+                      contentClassName={
+                        isActive && !isVideo
+                          ? "transition-transform duration-500 group-hover:scale-[1.03]"
+                          : ""
+                      }
                       loading={isActive && priority ? "eager" : "lazy"}
                       preload={isActive ? "metadata" : "none"}
                       url={projectMediaPath(project.name, media)}

@@ -946,9 +946,7 @@ function PageSections({
   if (page === "projects") {
     if (projectsLoading) {
       return (
-        <div aria-live="polite" className="mx-auto min-h-[50vh] w-full max-w-5xl px-5 py-20 text-sm text-[#76777c]">
-          {language === "en" ? "Loading projects…" : "正在加载项目…"}
-        </div>
+        <div aria-hidden="true" className="min-h-[50vh]" />
       );
     }
     return (
@@ -1566,6 +1564,15 @@ function PortfolioApp() {
       className={pageClassName}
       lang={isChinese ? "zh-CN" : "en"}
     >
+      {projectsLoading && (
+        <div
+          aria-label={isChinese ? "正在加载页面内容" : "Loading page content"}
+          className="top-loading-indicator"
+          role="progressbar"
+        >
+          <span className="top-loading-indicator-bar" />
+        </div>
+      )}
       <header
         className={isHeaderVisible ? "topbar" : "topbar topbar-hidden"}
         aria-hidden={!isHeaderVisible}

@@ -1411,9 +1411,7 @@ export function ProjectDetailPage({
 
   if (loading) {
     return (
-      <div aria-live="polite" className="mx-auto min-h-[50vh] w-full max-w-5xl px-5 py-20 text-sm text-[#76777c]">
-        {language === "en" ? "Loading project…" : "正在加载项目…"}
-      </div>
+      <div aria-hidden="true" className="min-h-[50vh]" />
     );
   }
 
@@ -1776,9 +1774,7 @@ export function ProjectReleaseDetailPage({
 
   if (loading) {
     return (
-      <div aria-live="polite" className="mx-auto min-h-[50vh] w-full max-w-5xl px-5 py-20 text-sm text-[#76777c]">
-        {language === "en" ? "Loading release…" : "正在加载版本…"}
-      </div>
+      <div aria-hidden="true" className="min-h-[50vh]" />
     );
   }
 
@@ -1877,9 +1873,7 @@ export function ProjectReleasesPage({
 
   if (loading) {
     return (
-      <div aria-live="polite" className="mx-auto min-h-[50vh] w-full max-w-5xl px-5 py-20 text-sm text-[#76777c]">
-        {language === "en" ? "Loading releases…" : "正在加载版本…"}
-      </div>
+      <div aria-hidden="true" className="min-h-[50vh]" />
     );
   }
 

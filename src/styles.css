@@ -109,6 +109,44 @@ a {
   content: "";
 }
 
+.top-loading-indicator {
+  position: fixed;
+  z-index: 1000;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 3px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.top-loading-indicator-bar {
+  display: block;
+  width: 28%;
+  height: 100%;
+  border-radius: 0 999px 999px 0;
+  background: var(--blue);
+  box-shadow: 0 0 8px rgb(71 116 237 / 45%);
+  animation: top-loading-sweep 1.15s ease-in-out infinite;
+}
+
+@keyframes top-loading-sweep {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(460%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .top-loading-indicator-bar {
+    width: 100%;
+    border-radius: 0;
+    animation: none;
+  }
+}
+
 .topbar {
   display: flex;
   position: fixed;
