@@ -8,8 +8,10 @@ create table if not exists public.projects (
   id uuid primary key default gen_random_uuid(),
   name text not null unique,
   visibility text null check (visibility in ('public', 'private')),
-  platform text null check (
-    platform in ('web', 'mobile application', 'desktop application', 'cli', 'other')
+  platform text[] null check (
+    platform is null or platform <@ array[
+      'web', 'mobile application', 'desktop application', 'cli', 'other'
+    ]::text[]
   ),
   description jsonb not null default '{"en": "", "zh": ""}'::jsonb,
   framework text[] null,

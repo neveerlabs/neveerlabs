@@ -13,6 +13,7 @@ Untuk release dengan file unduhan dan pin proyek di footer:
 2. Migrasi `migrations/20261129200000_add_footer_project_pins.sql` menambahkan kolom urutan pin footer; database membatasi pin hingga lima project dengan visibility `public` atau `private`.
 3. Jalankan ulang seluruh `commit_manager.sql` setelah migrasi agar fungsi atomik `apply_projects_commit` menyimpan dan memperbarui kolom `assets` serta urutan pin footer.
 4. Untuk database yang sudah menerapkan migrasi pin footer, jalankan `migrations/20261130222300_allow_private_footer_pins.sql` agar project `private` dapat ikut dipin.
+5. Jalankan `migrations/20261202200900_projects_platform_array.sql` untuk mengubah `platform` menjadi array, lalu jalankan ulang `commit_manager.sql` agar commit menyimpan satu atau beberapa platform.
 
 Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan pembacaan melalui API server. Vercel Cron memeriksa status harian; setelah 5 hari tanpa aktivitas nyata, fungsi membuat lalu langsung menghapus baris pulse di `public.cache`, sambil menyimpan waktu keepalive terakhir. Atur `CRON_SECRET` di environment **Production** Vercel agar endpoint terjadwal dapat diautentikasi. Ini adalah mekanisme best-effort, bukan jaminan dari Supabase bahwa project tidak akan dipause.
 
@@ -26,7 +27,7 @@ Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan 
 | `id` | Biarkan nilai bawaan `gen_random_uuid()`. Jangan isi sendiri. |
 | `name` | Nama proyek yang unik, misalnya `Neverlabs Website`. |
 | `visibility` | Isi `public` agar proyek tampil. Nilai yang didukung: `public` atau `private`. |
-| `platform` | Pilih/isi salah satu: `web`, `mobile application`, `desktop application`, `cli`, atau `other`. |
+| `platform` | Isi array JSON berisi satu atau beberapa nilai: `["web","cli"]`. Pilihan: `web`, `mobile application`, `desktop application`, `cli`, atau `other`. |
 | `description` | Isi JSON, misalnya `{"en":"Personal brand website.","zh":"个人品牌网站。"}`. Deskripsi mendukung Markdown/GFM dan HTML yang disanitasi, termasuk CSS inline yang diizinkan. |
 | `framework` | Jika digunakan, isi sebagai array JSON, misalnya `["React","TypeScript"]`. |
 | `keyword` | Jika digunakan, isi sebagai array JSON, misalnya `["portfolio","website"]`. |

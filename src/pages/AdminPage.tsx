@@ -125,6 +125,41 @@ function canonicalizeProjectValues(
   return result;
 }
 
+function projectValueTerms(value: string): string[] {
+  return value
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/\p{M}/gu, "")
+    .match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+function isSimilarProjectValue(left: string, right: string): boolean {
+  const leftTerms = projectValueTerms(left);
+  const rightTerms = projectValueTerms(right);
+  return leftTerms.some((leftTerm) =>
+    rightTerms.some((rightTerm) => {
+      if (leftTerm === rightTerm) return leftTerm.length >= 3;
+      const shorter = leftTerm.length < rightTerm.length ? leftTerm : rightTerm;
+      const longer = leftTerm.length < rightTerm.length ? rightTerm : leftTerm;
+      return shorter.length >= 3 &&
+        longer.startsWith(shorter) &&
+        /^\d+$/u.test(longer.slice(shorter.length));
+    }),
+  );
+}
+
+function similarProjectValueOptions(
+  value: string,
+  options: ProjectValueOption[],
+): ProjectValueOption[] {
+  const valueKey = projectValueKey(value);
+  return options.filter(
+    (option) =>
+      option.key !== valueKey &&
+      isSimilarProjectValue(value, option.label),
+  );
+}
+
 function createUuid(): string {
   const cryptoApi = globalThis.crypto;
   if (typeof cryptoApi.randomUUID === "function") {
@@ -495,10 +530,6 @@ function referenceFromInput(
   return trimmed;
 }
 
-function parseCommaSeparatedValues(value: string): string[] {
-  return value.split(",").map((item) => item.trim()).filter(Boolean);
-}
-
 function projectDraft(record?: ProjectRow): ProjectDraft {
   return record
     ? {
@@ -513,7 +544,7 @@ function projectDraft(record?: ProjectRow): ProjectDraft {
         id: createUuid(),
         name: "",
         visibility: "private",
-        platform: "web",
+        platform: ["web"],
         description: { en: "", zh: "" },
         framework: [],
         keyword: [],
@@ -707,53 +738,178 @@ function useDismissOnOutsideClick<T extends HTMLElement>(
   }, [open, onDismiss, ref, additionalRef]);
 }
 
-function ProjectKeywordPicker({
+function ProjectPlatformPicker({
+  selected,
+  onChange,
+}: {
+  selected: ProjectPlatform[];
+  onChange: (platforms: ProjectPlatform[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const pickerId = useId();
+
+  useDismissOnOutsideClick(pickerRef, open, () => setOpen(false));
+
+  const togglePlatform = (platform: ProjectPlatform, checked: boolean) => {
+    const next = new Set(selected);
+    if (checked) next.add(platform);
+    else next.delete(platform);
+    onChange(platforms.filter((option) => next.has(option)));
+  };
+
+  return (
+    <div className={`admin-field admin-project-value-field${open ? " is-open" : ""}`}>
+      <span className="admin-field-label">Platform</span>
+      <div className="admin-project-value-picker" ref={pickerRef}>
+        <button
+          aria-controls={pickerId}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          className="admin-project-value-picker-trigger"
+          onClick={() => setOpen((current) => !current)}
+          type="button"
+        >
+          <span>
+            {selected.length ? `${selected.length} selected` : "Select platforms"}
+          </span>
+          <ChevronDown aria-hidden="true" size={14} />
+        </button>
+        {open && (
+          <div
+            aria-label="Select project platforms"
+            className="admin-project-value-picker-menu"
+            id={pickerId}
+            role="dialog"
+          >
+            <div
+              aria-label="Available platforms"
+              className="admin-project-value-options"
+              role="group"
+            >
+              {platforms.map((platform) => (
+                <div className="admin-project-value-option" key={platform}>
+                  <label className="admin-project-value-choice">
+                    <input
+                      checked={selected.includes(platform)}
+                      onChange={(event) =>
+                        togglePlatform(platform, event.target.checked)
+                      }
+                      type="checkbox"
+                    />
+                    <span>{platform}</span>
+                  </label>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+      <span className="admin-field-hint">
+        Select all platforms that apply.
+      </span>
+    </div>
+  );
+}
+
+function ProjectValuePicker({
+  label,
+  itemName,
   selected,
   options,
   onChange,
   onRename,
   onDelete,
+  findSimilar,
+  onReplaceSimilar,
+  onDeleteWithReplacement,
 }: {
+  label: string;
+  itemName: string;
   selected: string[];
   options: ProjectValueOption[];
   onChange: (values: string[]) => void;
   onRename: (oldValue: string, newValue: string) => void;
   onDelete: (value: string) => void;
+  findSimilar?: (
+    value: string,
+    options: ProjectValueOption[],
+  ) => ProjectValueOption[];
+  onReplaceSimilar?: (existingValue: string, newValue: string) => void;
+  onDeleteWithReplacement?: (value: string, replacement: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [newKeyword, setNewKeyword] = useState("");
+  const [newValue, setNewValue] = useState("");
   const [editing, setEditing] = useState<ProjectValueOption | null>(null);
   const [editedValue, setEditedValue] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ProjectValueOption | null>(null);
+  const [deleteSimilarOptions, setDeleteSimilarOptions] = useState<
+    ProjectValueOption[]
+  >([]);
+  const [deleteReplacement, setDeleteReplacement] =
+    useState<ProjectValueOption | null>(null);
+  const [similarValue, setSimilarValue] = useState<{
+    value: string;
+    matches: ProjectValueOption[];
+  } | null>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
-  const deleteDialogRef = useRef<HTMLElement>(null);
+  const actionDialogRef = useRef<HTMLElement>(null);
   const pickerId = useId();
+  const deleteTitleId = `${pickerId}-delete-title`;
+  const similarTitleId = `${pickerId}-similar-title`;
 
   useDismissOnOutsideClick(
     pickerRef,
     open,
     () => setOpen(false),
-    deleteDialogRef,
+    actionDialogRef,
   );
 
   const selectedKeys = new Set(selected.map(projectValueKey));
 
-  const toggleKeyword = (option: ProjectValueOption) => {
+  const toggleValue = (option: ProjectValueOption) => {
     const next = selectedKeys.has(option.key)
       ? selected.filter((value) => projectValueKey(value) !== option.key)
       : [...selected, option.label];
     onChange(canonicalizeProjectValues(next, options));
   };
 
-  const addKeyword = (event: FormEvent<HTMLFormElement>) => {
+  const finishAdd = (value: string) => {
+    onChange(canonicalizeProjectValues([...selected, value], options));
+    setSimilarValue(null);
+    setNewValue("");
+    setCreating(false);
+  };
+
+  const addValue = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const trimmed = newKeyword.trim();
+    const trimmed = newValue.trim();
     const key = projectValueKey(trimmed);
     if (!key) return;
-    const canonical = options.find((option) => option.key === key)?.label ?? trimmed;
-    onChange(canonicalizeProjectValues([...selected, canonical], options));
-    setNewKeyword("");
+    const exactMatch = options.find((option) => option.key === key);
+    if (exactMatch) {
+      finishAdd(exactMatch.label);
+      return;
+    }
+    const matches = findSimilar?.(trimmed, options) ?? [];
+    if (matches.length) {
+      setSimilarValue({ value: trimmed, matches });
+      setCreating(false);
+      return;
+    }
+    finishAdd(trimmed);
+  };
+
+  const useSimilarValue = (option: ProjectValueOption) => {
+    finishAdd(option.label);
+  };
+
+  const replaceSimilarValue = (option: ProjectValueOption) => {
+    if (!similarValue || !onReplaceSimilar) return;
+    onReplaceSimilar(option.label, similarValue.value);
+    setSimilarValue(null);
+    setNewValue("");
     setCreating(false);
   };
 
@@ -770,47 +926,69 @@ function ProjectKeywordPicker({
     setEditedValue("");
   };
 
-  const confirmDelete = () => {
-    if (!deleteTarget) return;
-    onDelete(deleteTarget.label);
-    setDeleteTarget(null);
+  const requestDelete = (option: ProjectValueOption) => {
+    const matches = findSimilar?.(option.label, options) ?? [];
+    setDeleteTarget(option);
+    setDeleteSimilarOptions(matches);
+    setDeleteReplacement(matches.length === 1 ? matches[0] : null);
   };
 
+  const cancelDelete = () => {
+    setDeleteTarget(null);
+    setDeleteSimilarOptions([]);
+    setDeleteReplacement(null);
+  };
+
+  const confirmDelete = () => {
+    if (!deleteTarget) return;
+    if (deleteReplacement && onDeleteWithReplacement) {
+      onDeleteWithReplacement(deleteTarget.label, deleteReplacement.label);
+    } else {
+      onDelete(deleteTarget.label);
+    }
+    cancelDelete();
+  };
+
+  const pluralName = label.toLowerCase();
+  const itemNameLowercase = itemName.toLowerCase();
+  const itemNameTitlecase =
+    itemNameLowercase.charAt(0).toUpperCase() + itemNameLowercase.slice(1);
+
   return (
-    <div className={`admin-field admin-keyword-field${open ? " is-open" : ""}`}>
-      <span className="admin-field-label">Keywords</span>
-      <div className="admin-keyword-picker" ref={pickerRef}>
+    <div className={`admin-field admin-project-value-field${open ? " is-open" : ""}`}>
+      <span className="admin-field-label">{label}</span>
+      <div className="admin-project-value-picker" ref={pickerRef}>
         <button
           aria-controls={pickerId}
           aria-expanded={open}
           aria-haspopup="dialog"
-          className="admin-keyword-picker-trigger"
+          className="admin-project-value-picker-trigger"
           onClick={() => setOpen((current) => !current)}
           type="button"
         >
           <span>
-            {selected.length ? `${selected.length} selected` : "Select keywords"}
+            {selected.length ? `${selected.length} selected` : `Select ${pluralName}`}
           </span>
           <ChevronDown aria-hidden="true" size={14} />
         </button>
         {open && (
           <div
-            aria-label="Manage project keywords"
-            className="admin-keyword-picker-menu"
+            aria-label={`Manage project ${pluralName}`}
+            className="admin-project-value-picker-menu"
             id={pickerId}
             role="dialog"
           >
             <div
-              aria-label="Available keywords"
-              className="admin-keyword-options"
+              aria-label={`Available ${pluralName}`}
+              className="admin-project-value-options"
               role="group"
             >
               {options.length ? options.map((option) => (
-                <div className="admin-keyword-option" key={option.key}>
+                <div className="admin-project-value-option" key={option.key}>
                   {editing?.key === option.key ? (
-                    <div className="admin-keyword-edit">
+                    <div className="admin-project-value-edit">
                       <input
-                        aria-label={`Rename keyword ${option.label}`}
+                        aria-label={`Rename ${itemNameLowercase} ${option.label}`}
                         autoFocus
                         className="admin-input"
                         onChange={(event) => setEditedValue(event.target.value)}
@@ -823,8 +1001,8 @@ function ProjectKeywordPicker({
                         value={editedValue}
                       />
                       <button
-                        aria-label="Save keyword name"
-                        className="admin-keyword-action"
+                        aria-label={`Save ${itemNameLowercase} name`}
+                        className="admin-project-value-action"
                         disabled={!editedValue.trim()}
                         onClick={saveRename}
                         type="button"
@@ -832,8 +1010,8 @@ function ProjectKeywordPicker({
                         <Check aria-hidden="true" size={14} />
                       </button>
                       <button
-                        aria-label="Cancel keyword edit"
-                        className="admin-keyword-action"
+                        aria-label={`Cancel ${itemNameLowercase} edit`}
+                        className="admin-project-value-action"
                         onClick={() => setEditing(null)}
                         type="button"
                       >
@@ -842,32 +1020,32 @@ function ProjectKeywordPicker({
                     </div>
                   ) : (
                     <>
-                      <label className="admin-keyword-choice">
+                      <label className="admin-project-value-choice">
                         <input
                           checked={selectedKeys.has(option.key)}
-                          onChange={() => toggleKeyword(option)}
+                          onChange={() => toggleValue(option)}
                           type="checkbox"
                         />
                         <span>{option.label}</span>
                       </label>
-                      <div className="admin-keyword-actions">
+                      <div className="admin-project-value-actions">
                         <button
-                          aria-label={`Edit keyword ${option.label}`}
-                          className="admin-keyword-action"
+                          aria-label={`Edit ${itemNameLowercase} ${option.label}`}
+                          className="admin-project-value-action"
                           onClick={() => {
                             setEditing(option);
                             setEditedValue(option.label);
                           }}
-                          title="Edit keyword"
+                          title={`Edit ${itemNameLowercase}`}
                           type="button"
                         >
                           <Pencil aria-hidden="true" size={13} />
                         </button>
                         <button
-                          aria-label={`Delete keyword ${option.label}`}
-                          className="admin-keyword-action"
-                          onClick={() => setDeleteTarget(option)}
-                          title="Delete keyword"
+                          aria-label={`Delete ${itemNameLowercase} ${option.label}`}
+                          className="admin-project-value-action"
+                          onClick={() => requestDelete(option)}
+                          title={`Delete ${itemNameLowercase}`}
                           type="button"
                         >
                           <Trash2 aria-hidden="true" size={13} />
@@ -877,25 +1055,25 @@ function ProjectKeywordPicker({
                   )}
                 </div>
               )) : (
-                <p className="admin-keyword-empty">No keywords yet.</p>
+                <p className="admin-project-value-empty">No {pluralName} yet.</p>
               )}
             </div>
             {creating ? (
-              <form className="admin-keyword-create" onSubmit={addKeyword}>
+              <form className="admin-project-value-create" onSubmit={addValue}>
                 <input
-                  aria-label="New keyword"
+                  aria-label={`New ${itemNameLowercase}`}
                   autoFocus
                   className="admin-input"
-                  onChange={(event) => setNewKeyword(event.target.value)}
-                  placeholder="Keyword name"
-                  value={newKeyword}
+                  onChange={(event) => setNewValue(event.target.value)}
+                  placeholder={`${itemNameTitlecase} name`}
+                  value={newValue}
                 />
                 <div>
                   <button
                     className="admin-button admin-button-quiet"
                     onClick={() => {
                       setCreating(false);
-                      setNewKeyword("");
+                      setNewValue("");
                     }}
                     type="button"
                   >
@@ -903,52 +1081,84 @@ function ProjectKeywordPicker({
                   </button>
                   <button
                     className="admin-button admin-button-primary"
-                    disabled={!newKeyword.trim()}
+                    disabled={!newValue.trim()}
                     type="submit"
                   >
-                    Add keyword
+                    Add {itemNameLowercase}
                   </button>
                 </div>
               </form>
             ) : (
               <button
-                className="admin-keyword-add"
+                className="admin-project-value-add"
                 onClick={() => setCreating(true)}
                 type="button"
               >
                 <Plus aria-hidden="true" size={14} />
-                Add new keyword
+                Add new {itemNameLowercase}
               </button>
             )}
           </div>
         )}
       </div>
       <span className="admin-field-hint">
-        Select from the shared keyword list. New keywords are added to this project.
+        Select from the shared {pluralName} list. New {pluralName} are added to this project.
       </span>
       {deleteTarget && createPortal(
         <div
           className="admin-dialog-backdrop"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setDeleteTarget(null);
+            if (event.target === event.currentTarget) cancelDelete();
           }}
           role="presentation"
         >
           <section
-            aria-labelledby="admin-keyword-delete-title"
+            aria-labelledby={deleteTitleId}
             aria-modal="true"
             className="admin-confirm-dialog"
-            ref={deleteDialogRef}
+            ref={actionDialogRef}
             role="dialog"
           >
-            <h2 id="admin-keyword-delete-title">Delete keyword?</h2>
-            <p>
-              “{deleteTarget.label}” will be removed from every project that uses it. The change will be staged and saved when you commit.
-            </p>
+            <h2 id={deleteTitleId}>Delete {itemNameLowercase}?</h2>
+            {deleteSimilarOptions.length === 1 ? (
+              <p>
+                Projects using “{deleteTarget.label}” will be migrated to “{deleteSimilarOptions[0].label}”. The change will be staged and saved when you commit.
+              </p>
+            ) : deleteSimilarOptions.length > 1 ? (
+              <>
+                <p>
+                  Choose which similar framework should replace “{deleteTarget.label}” in every project that uses it.
+                </p>
+                <div
+                  aria-label="Framework migration target"
+                  className="admin-framework-migration-options"
+                  role="radiogroup"
+                >
+                  {deleteSimilarOptions.map((option) => (
+                    <label className="admin-framework-migration-option" key={option.key}>
+                      <input
+                        checked={deleteReplacement?.key === option.key}
+                        name={`${pickerId}-migration-target`}
+                        onChange={() => setDeleteReplacement(option)}
+                        type="radio"
+                      />
+                      <span>{option.label}</span>
+                    </label>
+                  ))}
+                </div>
+                <p>
+                  The selected migration and deletion will be staged until you commit.
+                </p>
+              </>
+            ) : (
+              <p>
+                “{deleteTarget.label}” will be removed from every project that uses it. The change will be staged and saved when you commit.
+              </p>
+            )}
             <div className="admin-confirm-actions">
               <button
                 className="admin-button admin-button-quiet"
-                onClick={() => setDeleteTarget(null)}
+                onClick={cancelDelete}
                 type="button"
               >
                 Cancel
@@ -956,9 +1166,75 @@ function ProjectKeywordPicker({
               <button
                 className="admin-button admin-button-danger"
                 onClick={confirmDelete}
+                disabled={
+                  deleteSimilarOptions.length > 1 && !deleteReplacement
+                }
                 type="button"
               >
-                Stage deletion
+                {deleteSimilarOptions.length ? "Migrate and delete" : "Stage deletion"}
+              </button>
+            </div>
+          </section>
+        </div>,
+        document.body,
+      )}
+      {similarValue && createPortal(
+        <div
+          className="admin-dialog-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setSimilarValue(null);
+          }}
+          role="presentation"
+        >
+          <section
+            aria-labelledby={similarTitleId}
+            aria-modal="true"
+            className="admin-confirm-dialog admin-framework-similar-dialog"
+            ref={actionDialogRef}
+            role="dialog"
+          >
+            <h2 id={similarTitleId}>Similar frameworks found</h2>
+            <p>
+              “{similarValue.value}” is similar to these existing frameworks. Choose how to proceed.
+            </p>
+            <div className="admin-framework-similar-options">
+              {similarValue.matches.map((option) => (
+                <div className="admin-framework-similar-option" key={option.key}>
+                  <strong>{option.label}</strong>
+                  <div className="admin-framework-similar-actions">
+                    <button
+                      className="admin-button admin-button-quiet"
+                      onClick={() => useSimilarValue(option)}
+                      type="button"
+                    >
+                      Use existing
+                    </button>
+                    <button
+                      className="admin-button admin-button-danger"
+                      disabled={!onReplaceSimilar}
+                      onClick={() => replaceSimilarValue(option)}
+                      type="button"
+                    >
+                      Replace globally
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="admin-confirm-actions">
+              <button
+                className="admin-button admin-button-quiet"
+                onClick={() => setSimilarValue(null)}
+                type="button"
+              >
+                Cancel
+              </button>
+              <button
+                className="admin-button admin-button-primary"
+                onClick={() => finishAdd(similarValue.value)}
+                type="button"
+              >
+                Keep both and add
               </button>
             </div>
           </section>
@@ -1590,6 +1866,8 @@ function ProjectEditor({
   onCreateContributor,
   onRenameKeyword,
   onDeleteKeyword,
+  onRenameFramework,
+  onDeleteFramework,
 }: {
   initial: ProjectDraft;
   isNew: boolean;
@@ -1601,14 +1879,10 @@ function ProjectEditor({
   onCreateContributor: (name: string, url: string | null) => ProjectContributor;
   onRenameKeyword: (oldValue: string, newValue: string) => string[];
   onDeleteKeyword: (value: string) => string[];
+  onRenameFramework: (oldValue: string, newValue: string) => string[];
+  onDeleteFramework: (value: string, replacement?: string) => string[];
 }) {
   const [record, setRecord] = useState<ProjectDraft>(() => structuredClone(initial));
-  const [frameworkInput, setFrameworkInput] = useState(
-    () => record.framework?.join(", ") ?? "",
-  );
-  const [frameworkCaretAtEnd, setFrameworkCaretAtEnd] = useState(true);
-  const [frameworkScrollLeft, setFrameworkScrollLeft] = useState(0);
-  const frameworkInputRef = useRef<HTMLInputElement>(null);
   const update = (patch: Partial<ProjectDraft>) => {
     const next = { ...record, ...patch };
     setRecord(next);
@@ -1634,27 +1908,6 @@ function ProjectEditor({
     ]),
     [projects, record.id, record.keyword],
   );
-  const frameworkSegmentStart = frameworkInput.lastIndexOf(",") + 1;
-  const frameworkSegment = frameworkInput.slice(frameworkSegmentStart);
-  const frameworkLeadingSpace = frameworkSegment.match(/^\s*/u)?.[0] ?? "";
-  const frameworkCurrentSegment = frameworkSegment.slice(frameworkLeadingSpace.length);
-  const frameworkPrefix = frameworkCurrentSegment.trimEnd();
-  const frameworkHasTrailingSpace =
-    frameworkCurrentSegment.length > frameworkPrefix.length;
-  const frameworkSuggestion = frameworkCaretAtEnd && frameworkPrefix
-    ? frameworkOptions.find((option) => {
-        const label = option.label.toLowerCase();
-        const prefix = frameworkPrefix.toLowerCase();
-        if (!label.startsWith(prefix) || label.length <= prefix.length) return false;
-        return !frameworkHasTrailingSpace ||
-          option.label.slice(frameworkPrefix.length).startsWith(" ");
-      })
-    : undefined;
-  const frameworkSuggestionSuffix = frameworkSuggestion
-    ? frameworkSuggestion.label.slice(
-        frameworkPrefix.length + Number(frameworkHasTrailingSpace),
-      )
-    : "";
   const pinnedOrders = new Set(
     projects
       .filter((project) => project.id !== record.id)
@@ -1708,91 +1961,48 @@ function ProjectEditor({
             </button>
             <span className="admin-field-hint">{pinHint}</span>
           </div>
-          <Field label="Platform">
-            <select className="admin-input" value={record.platform ?? ""} onChange={(event) => update({ platform: (event.target.value || null) as ProjectPlatform | null })}>
-              <option value="">Unset</option>
-              {platforms.map((platform) => <option key={platform} value={platform}>{platform}</option>)}
-            </select>
-          </Field>
+          <ProjectPlatformPicker
+            onChange={(platform) => update({ platform })}
+            selected={record.platform ?? []}
+          />
           <Field label="Project URL">
             <input className="admin-input" value={record.url ?? ""} onChange={(event) => update({ url: event.target.value || null })} placeholder="https://..." />
           </Field>
-          <Field
+          <ProjectValuePicker
+            itemName="framework"
+            findSimilar={similarProjectValueOptions}
             label="Frameworks"
-            hint="Type to see a completion; press Tab to accept. Use commas to separate values."
-          >
-            <div className="admin-framework-input-wrap">
-              {frameworkSuggestionSuffix && (
-                <div
-                  aria-hidden="true"
-                  className="admin-framework-ghost"
-                  style={{ transform: `translateX(-${frameworkScrollLeft}px)` }}
-                >
-                  <span className="admin-framework-ghost-text">{frameworkInput}</span>
-                  <span className="admin-framework-ghost-suffix">
-                    {frameworkSuggestionSuffix}
-                  </span>
-                </div>
-              )}
-              <input
-                aria-autocomplete="both"
-                autoComplete="off"
-                className="admin-input admin-framework-input"
-                onChange={(event) => {
-                  const input = event.currentTarget;
-                  const value = input.value;
-                  setFrameworkInput(value);
-                  setFrameworkCaretAtEnd(input.selectionStart === value.length);
-                  setFrameworkScrollLeft(input.scrollLeft);
-                  update({
-                    framework: canonicalizeProjectValues(
-                      parseCommaSeparatedValues(value),
-                      frameworkOptions,
-                    ),
-                  });
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    !frameworkSuggestion ||
-                    !["Tab", "ArrowRight", "Enter"].includes(event.key)
-                  ) {
-                    return;
-                  }
-                  const input = event.currentTarget;
-                  if (
-                    input.selectionStart !== input.value.length ||
-                    input.selectionEnd !== input.value.length
-                  ) {
-                    return;
-                  }
-                  event.preventDefault();
-                  const value = `${frameworkInput.slice(0, frameworkSegmentStart)}${frameworkLeadingSpace}${frameworkSuggestion.label}`;
-                  setFrameworkInput(value);
-                  setFrameworkCaretAtEnd(true);
-                  update({
-                    framework: canonicalizeProjectValues(
-                      parseCommaSeparatedValues(value),
-                      frameworkOptions,
-                    ),
-                  });
-                  window.requestAnimationFrame(() => {
-                    frameworkInputRef.current?.setSelectionRange(value.length, value.length);
-                  });
-                }}
-                onScroll={(event) => setFrameworkScrollLeft(event.currentTarget.scrollLeft)}
-                onSelect={(event) => {
-                  const input = event.currentTarget;
-                  setFrameworkCaretAtEnd(
-                    input.selectionStart === input.value.length &&
-                      input.selectionEnd === input.value.length,
-                  );
-                }}
-                ref={frameworkInputRef}
-                value={frameworkInput}
-              />
-            </div>
-          </Field>
-          <ProjectKeywordPicker
+            onChange={(framework) => update({ framework })}
+            onDelete={(framework) => {
+              const nextFrameworks = onDeleteFramework(framework);
+              setRecord((current) => ({ ...current, framework: nextFrameworks }));
+            }}
+            onDeleteWithReplacement={(framework, replacement) => {
+              const nextFrameworks = onDeleteFramework(framework, replacement);
+              setRecord((current) => ({ ...current, framework: nextFrameworks }));
+            }}
+            onReplaceSimilar={(existingFramework, newFramework) => {
+              const nextFrameworks = onRenameFramework(
+                existingFramework,
+                newFramework,
+              );
+              update({
+                framework: canonicalizeProjectValues(
+                  [...nextFrameworks, newFramework],
+                  frameworkOptions,
+                ),
+              });
+            }}
+            onRename={(oldValue, newValue) => {
+              const nextFrameworks = onRenameFramework(oldValue, newValue);
+              setRecord((current) => ({ ...current, framework: nextFrameworks }));
+            }}
+            options={frameworkOptions}
+            selected={record.framework ?? []}
+          />
+          <ProjectValuePicker
+            itemName="keyword"
+            label="Keywords"
             onChange={(keyword) => update({ keyword })}
             onDelete={(keyword) => {
               const nextKeywords = onDeleteKeyword(keyword);
@@ -3098,7 +3308,8 @@ export function AdminPage() {
     setNotice("");
   };
 
-  const updateKeywordAssignments = (
+  const updateProjectValueAssignments = (
+    field: "keyword" | "framework",
     transform: (values: string[]) => string[],
   ): string[] => {
     const next = new Map(staged);
@@ -3108,13 +3319,13 @@ export function AdminPage() {
 
     for (const row of visibleProjects) {
       const project = row.record as ProjectRow | ProjectDraft;
-      const currentValues = project.keyword ?? [];
+      const currentValues = project[field] ?? [];
       const nextValues = transform(currentValues);
       const changed =
         currentValues.length !== nextValues.length ||
         currentValues.some((value, index) => value !== nextValues[index]);
       const updatedProject = changed
-        ? { ...project, keyword: nextValues }
+        ? { ...project, [field]: nextValues }
         : project;
 
       if (changed) {
@@ -3146,10 +3357,11 @@ export function AdminPage() {
     }
     setError("");
     setNotice("");
-    return activeProjectRecord?.keyword ?? [];
+    return activeProjectRecord?.[field] ?? [];
   };
 
-  const renameProjectKeyword = (
+  const renameProjectValue = (
+    field: "keyword" | "framework",
     oldValue: string,
     newValue: string,
   ): string[] => {
@@ -3157,17 +3369,19 @@ export function AdminPage() {
     const newKey = projectValueKey(newValue);
     const trimmedNewValue = newValue.trim();
     if (!oldKey || !newKey || !trimmedNewValue) {
-      return editor?.table === "projects" ? editor.record.keyword ?? [] : [];
+      return editor?.table === "projects"
+        ? editor.record[field] ?? []
+        : [];
     }
 
     const existingTarget = buildProjectValueOptions(
-      availableProjects.map((project) => project.keyword),
+      availableProjects.map((project) => project[field]),
     ).find((option) => option.key === newKey);
     const canonicalTarget = oldKey === newKey
       ? trimmedNewValue
       : existingTarget?.label ?? trimmedNewValue;
 
-    return updateKeywordAssignments((values) => {
+    return updateProjectValueAssignments(field, (values) => {
       if (!values.some((value) => projectValueKey(value) === oldKey)) {
         return values;
       }
@@ -3188,15 +3402,31 @@ export function AdminPage() {
     });
   };
 
-  const deleteProjectKeyword = (value: string): string[] => {
+  const deleteProjectValue = (
+    field: "keyword" | "framework",
+    value: string,
+  ): string[] => {
     const key = projectValueKey(value);
     if (!key) {
-      return editor?.table === "projects" ? editor.record.keyword ?? [] : [];
+      return editor?.table === "projects"
+        ? editor.record[field] ?? []
+        : [];
     }
-    return updateKeywordAssignments((values) =>
+    return updateProjectValueAssignments(field, (values) =>
       values.filter((item) => projectValueKey(item) !== key),
     );
   };
+
+  const renameProjectKeyword = (oldValue: string, newValue: string) =>
+    renameProjectValue("keyword", oldValue, newValue);
+  const deleteProjectKeyword = (value: string) =>
+    deleteProjectValue("keyword", value);
+  const renameProjectFramework = (oldValue: string, newValue: string) =>
+    renameProjectValue("framework", oldValue, newValue);
+  const deleteProjectFramework = (value: string, replacement?: string) =>
+    replacement
+      ? renameProjectValue("framework", value, replacement)
+      : deleteProjectValue("framework", value);
 
   const reorderProjects = (
     draggedKey: string,
@@ -4517,6 +4747,8 @@ export function AdminPage() {
                     onBrowseMedia={(onPick) => setMediaPicker(() => onPick)}
                     onRenameKeyword={renameProjectKeyword}
                     onDeleteKeyword={deleteProjectKeyword}
+                    onRenameFramework={renameProjectFramework}
+                    onDeleteFramework={deleteProjectFramework}
                   />
                 ) : editor?.table === "project_changelogs" ? (
                   <ChangelogEditor

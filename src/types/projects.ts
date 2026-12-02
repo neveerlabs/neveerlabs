@@ -39,7 +39,7 @@ export interface Project {
   id: string;
   name: string;
   visibility: "public" | "private" | null;
-  platform: ProjectPlatform | null;
+  platform: ProjectPlatform[] | null;
   description: LocalizedText;
   framework: string[] | null;
   keyword: string[] | null;

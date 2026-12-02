@@ -15,6 +15,7 @@ declare
   description_value jsonb;
   media_value jsonb;
   assets_value jsonb;
+  platform_value text[];
   framework_value text[];
   keyword_value text[];
   applied jsonb := '[]'::jsonb;
@@ -210,6 +211,27 @@ begin
       '[]'::jsonb
     );
     if table_name = 'projects' then
+      if jsonb_typeof(record_data -> 'platform') not in ('array', 'string', 'null')
+        and record_data ? 'platform' then
+        raise exception 'The platform field must be a JSON array, string, or null.';
+      end if;
+      if jsonb_typeof(record_data -> 'platform') = 'array'
+        and exists (
+          select 1
+          from jsonb_array_elements(record_data -> 'platform') as item(value)
+          where jsonb_typeof(item.value) <> 'string'
+            or item.value #>> '{}' not in (
+              'web', 'mobile application', 'desktop application', 'cli', 'other'
+            )
+        ) then
+        raise exception 'Each platform must be a supported platform string.';
+      end if;
+      if jsonb_typeof(record_data -> 'platform') = 'string'
+        and record_data ->> 'platform' not in (
+          'web', 'mobile application', 'desktop application', 'cli', 'other'
+        ) then
+        raise exception 'The platform must be a supported platform string.';
+      end if;
       if jsonb_typeof(record_data -> 'framework') not in ('array', 'null')
         and record_data ? 'framework' then
         raise exception 'The framework field must be a JSON array or null.';
@@ -255,6 +277,15 @@ begin
           select jsonb_array_elements_text(record_data -> 'keyword')
         );
       end if;
+      if jsonb_typeof(record_data -> 'platform') = 'array' then
+        platform_value := array(
+          select jsonb_array_elements_text(record_data -> 'platform')
+        );
+      elsif jsonb_typeof(record_data -> 'platform') = 'string' then
+        platform_value := array[record_data ->> 'platform'];
+      else
+        platform_value := null;
+      end if;
       if record_data -> 'framework' is null
         or record_data -> 'framework' = 'null'::jsonb then
         framework_value := null;
@@ -274,7 +305,7 @@ begin
           target_id,
           btrim(record_data ->> 'name'),
           nullif(record_data ->> 'visibility', ''),
-          nullif(record_data ->> 'platform', ''),
+          platform_value,
           description_value,
           framework_value,
           keyword_value,
@@ -291,7 +322,7 @@ begin
         set
           name = btrim(record_data ->> 'name'),
           visibility = nullif(record_data ->> 'visibility', ''),
-          platform = nullif(record_data ->> 'platform', ''),
+          platform = platform_value,
           description = description_value,
           framework = framework_value,
           keyword = keyword_value,

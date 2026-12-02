@@ -322,7 +322,7 @@ export function ProjectsPage({
   const normalizedSearch = searchTerm.trim().toLocaleLowerCase(language);
   const filteredProjects = projects.filter(
     (project) =>
-      (platform === "all" || project.platform === platform) &&
+      (platform === "all" || project.platform?.includes(platform) === true) &&
       (!keyword || project.keyword?.includes(keyword)) &&
       (!normalizedSearch ||
         project.name.toLocaleLowerCase(language).includes(normalizedSearch)),
