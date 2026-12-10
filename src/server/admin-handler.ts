@@ -50,7 +50,13 @@ const uploadTypes: Record<string, string> = {
   ".webm": "video/webm",
   ".webp": "image/webp",
 };
-const failedLogins = new Map<string, { count: number; resetAt: number }>();
+
+class LoginRateLimitUnavailableError extends Error {
+  constructor() {
+    super("Admin login rate limiting is unavailable.");
+    this.name = "LoginRateLimitUnavailableError";
+  }
+}
 
 function header(request: AdminRequest, name: string): string {
   const value = request.headers[name.toLowerCase()];
@@ -131,10 +137,20 @@ export function isSameOrigin(request: AdminRequest, env: Environment): boolean {
   if (!origin || !host) return false;
 
   try {
+    const rawForwardedProtocol = request.headers["x-forwarded-proto"];
+    if (
+      (Array.isArray(rawForwardedProtocol) && rawForwardedProtocol.length !== 1) ||
+      (typeof rawForwardedProtocol === "string" &&
+        rawForwardedProtocol.includes(","))
+    ) {
+      return false;
+    }
     const forwardedProtocol = header(request, "x-forwarded-proto").trim();
-    if (forwardedProtocol.includes(",")) return false;
-    const protocol = forwardedProtocol ||
-      (env.NODE_ENV === "production" ? "https" : "http");
+    if (rawForwardedProtocol !== undefined && !forwardedProtocol) return false;
+    const protocol = env.NODE_ENV === "production"
+      ? "https"
+      : forwardedProtocol || "http";
+    if (forwardedProtocol && forwardedProtocol !== protocol) return false;
     if (protocol !== "http" && protocol !== "https") return false;
 
     const parsedOrigin = new URL(origin);
@@ -164,8 +180,22 @@ export function isSameOrigin(request: AdminRequest, env: Environment): boolean {
 }
 
 function sessionSecret(env: Environment): string | null {
-  const secret = (env.ADMIN_SESSION_SECRET || env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  const secret = env.ADMIN_SESSION_SECRET ?? "";
   return secret.length >= 32 && !/\s/.test(secret) ? secret : null;
+}
+
+function configuredAdminPassword(env: Environment): string | null {
+  const password = env.ADMIN_PASSWORD;
+  return typeof password === "string" &&
+      password.length > 0 &&
+      password.length <= 1024 &&
+      password.trim().length > 0
+    ? password
+    : null;
+}
+
+export function isAdminAuthConfigured(env: Environment): boolean {
+  return configuredAdminPassword(env) !== null && sessionSecret(env) !== null;
 }
 
 function sessionSignature(payload: string, secret: string): string {
@@ -232,7 +262,7 @@ function setSessionCookie(
   const token = `${payload}.${sessionSignature(payload, secret)}`;
   const secure =
     env.NODE_ENV === "production" ||
-    header(request, "x-forwarded-proto").split(",")[0] === "https";
+    header(request, "x-forwarded-proto").trim() === "https";
   response.setHeader(
     "Set-Cookie",
     `${cookieName}=${token}; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=${sessionDurationSeconds}${secure ? "; Secure" : ""}`,
@@ -246,7 +276,7 @@ function clearSessionCookie(
 ): void {
   const secure =
     env.NODE_ENV === "production" ||
-    header(request, "x-forwarded-proto").split(",")[0] === "https";
+    header(request, "x-forwarded-proto").trim() === "https";
   response.setHeader(
     "Set-Cookie",
     `${cookieName}=; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=0${secure ? "; Secure" : ""}`,
@@ -254,45 +284,66 @@ function clearSessionCookie(
 }
 
 function getClientKey(request: AdminRequest): string {
-  const realIp = header(request, "x-real-ip").trim();
-  if (isIP(realIp)) return realIp;
-
-  const forwardedIps = header(request, "x-forwarded-for")
-    .split(",")
-    .map((ip) => ip.trim())
-    .filter(isIP);
-  return forwardedIps.at(-1) ?? "unknown";
+  const rawRealIp = request.headers["x-real-ip"];
+  if (Array.isArray(rawRealIp)) {
+    if (rawRealIp.length !== 1) return "unknown";
+    const realIp = rawRealIp[0]?.trim() ?? "";
+    if (isIP(realIp)) return realIp;
+    return realIp ? "unknown" : getForwardedClientKey(request);
+  }
+  if (typeof rawRealIp === "string" && rawRealIp.trim()) {
+    const realIp = rawRealIp.trim();
+    return isIP(realIp) ? realIp : "unknown";
+  }
+  return getForwardedClientKey(request);
 }
 
-function isLoginBlocked(request: AdminRequest): boolean {
-  const entry = failedLogins.get(getClientKey(request));
-  if (!entry) return false;
-  if (entry.resetAt <= Date.now()) {
-    failedLogins.delete(getClientKey(request));
-    return false;
-  }
-  return entry.count >= 5;
+function getForwardedClientKey(request: AdminRequest): string {
+  const rawForwardedIps = request.headers["x-forwarded-for"];
+  const forwardedHeader = Array.isArray(rawForwardedIps)
+    ? rawForwardedIps.length === 1 ? rawForwardedIps[0] : null
+    : rawForwardedIps;
+  if (!forwardedHeader || forwardedHeader.length > 512) return "unknown";
+
+  const forwardedIps = forwardedHeader.split(",").map((ip) => ip.trim());
+  if (forwardedIps.length > 16) return "unknown";
+  const clientIp = forwardedIps.at(-1);
+  return clientIp && isIP(clientIp) ? clientIp : "unknown";
 }
 
-function recordFailedLogin(request: AdminRequest): void {
-  const now = Date.now();
-  for (const [key, entry] of failedLogins) {
-    if (entry.resetAt <= now) failedLogins.delete(key);
+function getClientKeyHash(request: AdminRequest, secret: string): string {
+  return createHmac("sha256", secret)
+    .update(`admin-login-rate-limit:${getClientKey(request)}`)
+    .digest("hex");
+}
+
+async function updateLoginRateLimit(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  clientKeyHash: string,
+  operation: "begin" | "clear",
+): Promise<boolean> {
+  const { data, error } = await supabase.rpc("admin_login_rate_limit", {
+    p_client_key_hash: clientKeyHash,
+    p_operation: operation,
+  });
+  if (error || typeof data !== "boolean") {
+    throw new LoginRateLimitUnavailableError();
   }
-  const key = getClientKey(request);
-  const current = failedLogins.get(key);
-  if (!current) {
-    if (failedLogins.size >= 10_000) {
-      const oldest = failedLogins.keys().next().value;
-      if (oldest) failedLogins.delete(oldest);
-    }
-    failedLogins.set(key, {
-      count: 1,
-      resetAt: now + 15 * 60 * 1000,
-    });
-    return;
-  }
-  current.count += 1;
+  return data;
+}
+
+async function beginLoginAttempt(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  clientKeyHash: string,
+): Promise<boolean> {
+  return updateLoginRateLimit(supabase, clientKeyHash, "begin");
+}
+
+async function clearFailedLogins(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  clientKeyHash: string,
+): Promise<void> {
+  await updateLoginRateLimit(supabase, clientKeyHash, "clear");
 }
 
 function validateStoragePath(path: unknown): path is string {
@@ -728,6 +779,8 @@ export async function handleAdminRequest(
   request: AdminRequest,
   response: AdminResponse,
   env: Environment = process.env,
+  clientFactory: (env: Environment) => ReturnType<typeof createServiceRoleClient> =
+    createServiceRoleClient,
 ): Promise<void> {
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -748,18 +801,28 @@ export async function handleAdminRequest(
     return;
   }
 
+  if (
+    (action === "/login" || action === "/logout") &&
+    !hasOnlyQueryParams(url, [])
+  ) {
+    respond(response, 400, { error: "Unexpected query parameters." });
+    return;
+  }
+
   if (method !== "GET" && !isSameOrigin(request, env)) {
     respond(response, 403, { error: "Request origin is not allowed." });
     return;
   }
 
-  if (method === "POST" && action === "/login") {
-    if (isLoginBlocked(request)) {
-      respond(response, 429, { error: "Too many attempts. Try again in 15 minutes." });
-      return;
-    }
+  if (action !== "/logout" && !isAdminAuthConfigured(env)) {
+    respond(response, 503, {
+      error: "Admin access is temporarily unavailable.",
+    });
+    return;
+  }
 
-    const password = env.ADMIN_PASSWORD;
+  if (method === "POST" && action === "/login") {
+    const password = configuredAdminPassword(env);
     const secret = sessionSecret(env);
     if (!password || !secret) {
       respond(response, 503, {
@@ -787,22 +850,37 @@ export async function handleAdminRequest(
         respond(response, 400, { error: "Invalid login request." });
         return;
       }
+
+      const supabase = clientFactory(env);
+      const clientKeyHash = getClientKeyHash(request, secret);
+      if (await beginLoginAttempt(supabase, clientKeyHash)) {
+        respond(response, 429, { error: "Too many attempts. Try again in 15 minutes." });
+        return;
+      }
+
       if (
         typeof suppliedPassword !== "string" ||
         suppliedPassword.length > 1024 ||
         !safeEqual(suppliedPassword, password)
       ) {
-        recordFailedLogin(request);
         respond(response, 401, { error: "Password is incorrect." });
         return;
       }
 
-      failedLogins.delete(getClientKey(request));
+      await clearFailedLogins(supabase, clientKeyHash);
       setSessionCookie(request, response, env);
       respond(response, 200, { authenticated: true });
     } catch (error) {
       if (error instanceof RequestBodyError) {
         respond(response, error.status, { error: error.message });
+      } else if (
+        error instanceof LoginRateLimitUnavailableError ||
+        error instanceof ServerConfigurationError
+      ) {
+        logSafeError("Admin login rate limiting is unavailable:", error);
+        respond(response, 503, {
+          error: "Admin access is temporarily unavailable.",
+        });
       } else {
         logSafeError("Admin login request failed:", error);
         respond(response, 500, { error: "Admin login failed." });
@@ -850,7 +928,7 @@ export async function handleAdminRequest(
   }
 
   try {
-    const supabase = createServiceRoleClient(env);
+    const supabase = clientFactory(env);
     await trackDatabaseActivity(supabase);
 
     if (method === "GET" && action === "/projects") {

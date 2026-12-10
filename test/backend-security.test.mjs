@@ -12,13 +12,14 @@ const vite = await createServer({
 
 after(async () => vite.close());
 
-const [admin, blog, security, projects, projectPreview, archive] = await Promise.all([
+const [admin, blog, security, projects, projectPreview, archive, adminApi] = await Promise.all([
   vite.ssrLoadModule("/src/server/admin-handler.ts"),
   vite.ssrLoadModule("/src/server/blog-handler.ts"),
   vite.ssrLoadModule("/src/server/security.ts"),
   vite.ssrLoadModule("/api/projects.ts"),
   vite.ssrLoadModule("/src/server/project-preview.ts"),
   vite.ssrLoadModule("/src/server/archive-handler.ts"),
+  vite.ssrLoadModule("/api/admin-handler.ts"),
 ]);
 
 function responseMock() {
@@ -45,12 +46,19 @@ function responseMock() {
   };
 }
 
-function requestMock({ method = "GET", url = "/api/admin", headers = {}, body } = {}) {
+function requestMock({
+  method = "GET",
+  url = "/api/admin",
+  headers = {},
+  body,
+  query = {},
+} = {}) {
   return {
     method,
     url,
     headers,
     body,
+    query,
     async *[Symbol.asyncIterator]() {},
   };
 }
@@ -120,11 +128,50 @@ class FakeQuery {
   }
 }
 
-function fakeClient(rows, calls = []) {
+function fakeClient(rows, calls = [], loginRateLimits = new Map()) {
   return {
     calls,
-    async rpc() {
+    async rpc(name, args) {
+      if (name === "admin_login_rate_limit") {
+        const key = args.p_client_key_hash;
+        const operation = args.p_operation;
+        const entry = loginRateLimits.get(key);
+        const now = Date.now();
+        if (operation === "begin") {
+          if (!entry || entry.expiresAt <= now) {
+            loginRateLimits.set(key, { failures: 1, expiresAt: now + 15 * 60 * 1000 });
+          } else {
+            entry.failures = Math.min(entry.failures + 1, 6);
+          }
+          return {
+            data: loginRateLimits.get(key).failures > 5,
+            error: null,
+          };
+        }
+        if (operation === "clear") {
+          loginRateLimits.delete(key);
+          return { data: false, error: null };
+        }
+      }
       return { data: null, error: null };
+    },
+    storage: {
+      from() {
+        return {
+          async list() {
+            return { data: [], error: null };
+          },
+          getPublicUrl(path) {
+            return { data: { publicUrl: `https://storage.example/${path}` } };
+          },
+          async createSignedUploadUrl(path) {
+            return { data: { signedUrl: `https://storage.example/upload/${path}` }, error: null };
+          },
+          async remove() {
+            return { data: [], error: null };
+          },
+        };
+      },
     },
     from(table) {
       return new FakeQuery(table, rows[table] ?? [], calls);
@@ -147,15 +194,51 @@ async function adminSessionCookie() {
       headers: {
         host: "localhost:5173",
         origin: "http://localhost:5173",
+        "x-real-ip": "203.0.113.10",
         "content-type": "application/json",
       },
       body: { password: env.ADMIN_PASSWORD },
     }),
     response,
     env,
+    () => fakeClient({}),
   );
   assert.equal(response.statusCode, 200);
+  assert.match(response.headers["set-cookie"], /Path=\/api\/admin;/);
+  assert.match(response.headers["set-cookie"], /HttpOnly/);
+  assert.match(response.headers["set-cookie"], /SameSite=Strict/);
   return response.headers["set-cookie"].split(";", 1)[0];
+}
+
+function vercelRewriteRequest(
+  action,
+  { method = "GET", body, cookie, extraQuery = {} } = {},
+) {
+  const actionParts = action.split("/");
+  const rewriteQuery = new URLSearchParams({
+    adminAction: action,
+    action,
+    ...Object.fromEntries(actionParts.map((part, index) => [String(index), part])),
+    ...extraQuery,
+  });
+  const query = {
+    adminAction: actionParts.length > 1 ? actionParts : action,
+    action,
+    ...Object.fromEntries(actionParts.map((part, index) => [String(index), part])),
+    ...extraQuery,
+  };
+  return requestMock({
+    method,
+    url: `/api/admin-handler?${rewriteQuery}`,
+    headers: {
+      host: "localhost:5173",
+      origin: "http://localhost:5173",
+      cookie,
+      ...(method === "GET" ? {} : { "content-type": "application/json" }),
+    },
+    body,
+    query,
+  });
 }
 
 describe("admin request security", () => {
@@ -210,6 +293,337 @@ describe("admin request security", () => {
       env,
     );
     assert.equal(unsupported.statusCode, 405);
+  });
+
+  it("routes Vercel rewrites without leaking internal route parameters to admin handlers", async () => {
+    const cookie = await adminSessionCookie();
+    const client = fakeClient({
+      projects: [],
+      project_changelogs: [],
+      contributors: [],
+      project_contributors: [],
+      changelog_contributors: [],
+      blog_posts: [],
+    });
+    const clientFactory = () => client;
+    const requests = [
+      ["projects", "GET"],
+      ["changelogs", "GET"],
+      ["contributors", "GET"],
+      ["media", "GET"],
+      ["media/prepare", "POST", { name: "cover.png" }],
+      ["media/upload-url", "POST", { path: "admin/2026/cover.png" }],
+      ["media/cleanup", "POST", { paths: ["admin/2026/cover.png"] }],
+      ["media/delete", "POST", { paths: ["projects/demo/cover.png"] }],
+      ["commit", "POST", {
+        changes: [{
+          table: "projects",
+          operation: "update",
+          record: {
+            id: "550e8400-e29b-41d4-a716-446655440000",
+            name: "Safe project",
+            visibility: "public",
+          },
+        }],
+      }],
+      ["blog", "GET"],
+    ];
+
+    for (const [action, method, body] of requests) {
+      const response = responseMock();
+      await adminApi.handleAdminApiRequest(
+        vercelRewriteRequest(action, { method, body, cookie }),
+        response,
+        env,
+        clientFactory,
+      );
+      assert.equal(response.statusCode, 200, action);
+    }
+
+    let clientCreated = false;
+    const unexpected = responseMock();
+    await adminApi.handleAdminApiRequest(
+      vercelRewriteRequest("projects", {
+        cookie,
+        extraQuery: { debug: "1" },
+      }),
+      unexpected,
+      env,
+      () => {
+        clientCreated = true;
+        return client;
+      },
+    );
+    assert.equal(unexpected.statusCode, 400);
+    assert.equal(clientCreated, false);
+
+    const malformedUrl = responseMock();
+    await adminApi.handleAdminApiRequest(
+      requestMock({
+        url: "http://[invalid",
+        query: { adminAction: "projects" },
+      }),
+      malformedUrl,
+      env,
+      () => {
+        clientCreated = true;
+        return client;
+      },
+    );
+    assert.equal(malformedUrl.statusCode, 400);
+    assert.equal(clientCreated, false);
+  });
+
+  it("does not use the service-role key as an admin session secret", async () => {
+    const unconfiguredEnv = {
+      NODE_ENV: "test",
+      ADMIN_PASSWORD: "test-only-password",
+      SUPABASE_SERVICE_ROLE_KEY: "s".repeat(64),
+    };
+    const response = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/login",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          "content-type": "application/json",
+        },
+        body: { password: unconfiguredEnv.ADMIN_PASSWORD },
+      }),
+      response,
+      unconfiguredEnv,
+    );
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.headers["set-cookie"], undefined);
+
+    const readResponse = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "GET",
+        url: "/api/admin/projects",
+        headers: { host: "localhost:5173" },
+      }),
+      readResponse,
+      unconfiguredEnv,
+    );
+    assert.equal(readResponse.statusCode, 503);
+
+    for (const invalidEnv of [
+      { ...env, ADMIN_SESSION_SECRET: ` ${"s".repeat(40)}` },
+      { ...env, ADMIN_SESSION_SECRET: "s".repeat(31) },
+      { ...env, ADMIN_PASSWORD: "   " },
+    ]) {
+      const invalidConfigResponse = responseMock();
+      await admin.handleAdminRequest(
+        requestMock({
+          method: "POST",
+          url: "/api/admin/login",
+          headers: {
+            host: "localhost:5173",
+            origin: "http://localhost:5173",
+            "x-real-ip": "203.0.113.11",
+            "content-type": "application/json",
+          },
+          body: { password: env.ADMIN_PASSWORD },
+        }),
+        invalidConfigResponse,
+        invalidEnv,
+      );
+      assert.equal(invalidConfigResponse.statusCode, 503);
+      assert.equal(invalidConfigResponse.headers["set-cookie"], undefined);
+    }
+  });
+
+  it("sets Secure on production session cookies and rejects login query parameters", async () => {
+    const productionEnv = { ...env, NODE_ENV: "production" };
+    const secureResponse = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/login",
+        headers: {
+          host: "neverlabs.example",
+          origin: "https://neverlabs.example",
+          "x-forwarded-proto": "https",
+          "content-type": "application/json",
+        },
+        body: { password: productionEnv.ADMIN_PASSWORD },
+      }),
+      secureResponse,
+      productionEnv,
+      () => fakeClient({}),
+    );
+    assert.equal(secureResponse.statusCode, 200);
+    assert.match(secureResponse.headers["set-cookie"], /; Secure$/);
+    assert.equal(
+      admin.isSameOrigin(
+        requestMock({
+          headers: {
+            host: "neverlabs.example",
+            origin: "http://neverlabs.example",
+            "x-forwarded-proto": "http",
+          },
+        }),
+        productionEnv,
+      ),
+      false,
+    );
+    assert.equal(
+      admin.isSameOrigin(
+        requestMock({
+          headers: {
+            host: "neverlabs.example",
+            origin: "https://neverlabs.example",
+            "x-forwarded-proto": ["https", "http"],
+          },
+        }),
+        productionEnv,
+      ),
+      false,
+    );
+
+    const unexpected = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/login?debug=1",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          "content-type": "application/json",
+        },
+        body: { password: env.ADMIN_PASSWORD },
+      }),
+      unexpected,
+      env,
+    );
+    assert.equal(unexpected.statusCode, 400);
+  });
+
+  it("throttles repeated login failures per client and sets safe headers", async () => {
+    const clientIp = "203.0.113.217";
+    const loginRateLimits = new Map();
+    const clientFactory = () => fakeClient({}, [], loginRateLimits);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const response = responseMock();
+      await admin.handleAdminRequest(
+        requestMock({
+          method: "POST",
+          url: "/api/admin/login",
+          headers: {
+            host: "localhost:5173",
+            origin: "http://localhost:5173",
+            "x-real-ip": clientIp,
+            "x-forwarded-for": `198.51.100.${attempt + 1}`,
+            "content-type": "application/json",
+          },
+          body: { password: "wrong-password" },
+        }),
+        response,
+        env,
+        clientFactory,
+      );
+      assert.equal(response.statusCode, 401);
+    }
+
+    const blocked = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/login",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          "x-real-ip": clientIp,
+          "content-type": "application/json",
+        },
+        body: { password: env.ADMIN_PASSWORD },
+      }),
+      blocked,
+      env,
+      clientFactory,
+    );
+    assert.equal(blocked.statusCode, 429);
+    assert.equal(blocked.headers["cache-control"], "no-store");
+    assert.equal(blocked.headers["x-content-type-options"], "nosniff");
+    assert.equal(blocked.headers["referrer-policy"], "no-referrer");
+  });
+
+  it("fails closed when the shared login rate limiter is unavailable", async () => {
+    const response = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/login",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          "x-real-ip": "203.0.113.218",
+          "content-type": "application/json",
+        },
+        body: { password: "wrong-password" },
+      }),
+      response,
+      env,
+      () => ({
+        async rpc() {
+          return {
+            data: null,
+            error: { code: "PGRST202", message: "private backend detail" },
+          };
+        },
+      }),
+    );
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.headers["set-cookie"], undefined);
+  });
+
+  it("uses a shared fallback key for ambiguous client IP headers", async () => {
+    const loginRateLimits = new Map();
+    const clientFactory = () => fakeClient({}, [], loginRateLimits);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const response = responseMock();
+      await admin.handleAdminRequest(
+        requestMock({
+          method: "POST",
+          url: "/api/admin/login",
+          headers: {
+            host: "localhost:5173",
+            origin: "http://localhost:5173",
+            "x-real-ip": [`203.0.113.${attempt + 1}`, `198.51.100.${attempt + 1}`],
+            "x-forwarded-for": `192.0.2.${attempt + 1}`,
+            "content-type": "application/json",
+          },
+          body: { password: "wrong-password" },
+        }),
+        response,
+        env,
+        clientFactory,
+      );
+      assert.equal(response.statusCode, 401);
+    }
+
+    const blocked = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/login",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          "x-real-ip": ["203.0.113.99", "198.51.100.99"],
+          "x-forwarded-for": "192.0.2.99",
+          "content-type": "application/json",
+        },
+        body: { password: env.ADMIN_PASSWORD },
+      }),
+      blocked,
+      env,
+      clientFactory,
+    );
+    assert.equal(blocked.statusCode, 429);
   });
 
   it("allows only known commit fields", () => {

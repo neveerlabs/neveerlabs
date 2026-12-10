@@ -1,6 +1,7 @@
 import {
   hasJsonContentType,
   hasValidSession,
+  isAdminAuthConfigured,
   isSameOrigin,
   readJsonBody,
   type AdminRequest,
@@ -266,6 +267,10 @@ export async function handleBlogAdminRequest(
   }
   if (mutating && !isSameOrigin(request, env)) {
     respond(response, 403, { error: "Request origin is not allowed." });
+    return;
+  }
+  if (!isAdminAuthConfigured(env)) {
+    respond(response, 503, { error: "Admin blog service is temporarily unavailable." });
     return;
   }
   if (!hasValidSession(request, env)) {

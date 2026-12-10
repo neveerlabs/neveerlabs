@@ -6,7 +6,9 @@ Dokumen ini menjelaskan cara menyiapkan Supabase, mengisi proyek melalui Table E
 
 Untuk **project Supabase baru**, jalankan `schema.sql`, lalu `commit_manager.sql` di SQL Editor. `schema.sql` menyiapkan tabel projects, changelogs, contributors, dan blog posts; policy blog hanya memberi akses baca untuk post berstatus `published`. File media bisa dibaca lewat URL publik, tetapi tidak ada policy yang mengizinkan client publik me-list isi bucket. File ini juga menyiapkan bucket `project-media`, pemicu penghapusan media, tabel privat `cache`, serta fungsi pencatatan aktivitas dan keepalive. Ekstensi `pg_net` dan schema `vault` disiapkan untuk penghapusan media. `commit_manager.sql` memasang fungsi commit atomik yang hanya dapat dipanggil dengan role `service_role`.
 
-Untuk **database yang sudah digunakan**, jangan jalankan file setup ini secara otomatis. Terapkan hanya migrasi yang belum tercatat sebagai applied, sesuai urutan nama file: `migrations/20261202200900_projects_platform_array.sql`, `migrations/20261210120000_add_blog_posts.sql`, lalu `migrations/20261210130000_blog_posts_public_read_policy.sql`. Supabase CLI memakai folder `migrations/` untuk melacak perubahan database; jangan menghapus migrasi yang sudah diterapkan hanya karena definisinya juga ada di `schema.sql`. Setelah perubahan skema proyek, jalankan ulang `commit_manager.sql` bila fungsi atomik perlu disesuaikan.
+Untuk **database yang sudah digunakan**, jangan jalankan file setup ini secara otomatis. Terapkan hanya migrasi yang belum tercatat sebagai applied, sesuai urutan nama file: `migrations/20261202200900_projects_platform_array.sql`, `migrations/20261210120000_add_blog_posts.sql`, `migrations/20261210130000_blog_posts_public_read_policy.sql`, lalu `migrations/20261210195500_add_admin_login_rate_limit.sql`. Supabase CLI memakai folder `migrations/` untuk melacak perubahan database; jangan menghapus migrasi yang sudah diterapkan hanya karena definisinya juga ada di `schema.sql`. Setelah perubahan skema proyek, jalankan ulang `commit_manager.sql` bila fungsi atomik perlu disesuaikan.
+
+Migrasi rate limit admin menambahkan tabel `admin_login_rate_limits` dan fungsi `admin_login_rate_limit`. Fungsi ini hanya dapat dipanggil oleh `service_role`; database menyimpan HMAC IP client, bukan alamat IP mentah. Terapkan migrasi sebelum memakai endpoint login admin; jika fungsi belum tersedia, endpoint login gagal tertutup dengan `503`.
 
 `schema.sql` adalah snapshot setup final untuk database baru, bukan pengganti riwayat migrasi untuk database yang sudah berjalan. File migration disimpan agar `supabase db push` dan setup database lain tetap dapat menerapkan perubahan yang belum ada.
 
@@ -21,7 +23,7 @@ Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan 
 | --- | --- |
 | `id` | Biarkan nilai bawaan `gen_random_uuid()`. Jangan isi sendiri. |
 | `name` | Nama proyek yang unik, misalnya `Neverlabs Website`. |
-| `visibility` | Isi `public` agar proyek tampil. Nilai yang didukung: `public` atau `private`. |
+| `visibility` | Isi `public` atau `private`; keduanya tampil sebagai showcase di daftar proyek dan halaman detail. |
 | `platform` | Isi array JSON berisi satu atau beberapa nilai: `["web","cli"]`. Pilihan: `web`, `mobile application`, `desktop application`, `cli`, atau `other`. |
 | `description` | Isi JSON, misalnya `{"en":"Personal brand website.","zh":"个人品牌网站。"}`. Deskripsi mendukung Markdown/GFM dan HTML yang disanitasi, termasuk CSS inline yang diizinkan. |
 | `framework` | Jika digunakan, isi sebagai array JSON, misalnya `["React","TypeScript"]`. |
@@ -39,7 +41,7 @@ Di Table Editor, kolom `framework` dan `keyword` bertipe `_text`; gunakan format
 
 3. Klik **Queue changes**, lalu konfirmasikan **Save/Apply changes** jika diminta.
 
-Hanya proyek dengan `visibility` bernilai `public` yang dikirim API. Tabel `project_changelogs` boleh dibiarkan kosong; halaman detail akan menampilkan keterangan bahwa belum ada catatan rilis.
+Proyek dengan `visibility` bernilai `public` maupun `private` dikirim API sebagai item portfolio. Tabel `project_changelogs` boleh dibiarkan kosong; halaman detail akan menampilkan keterangan bahwa belum ada catatan rilis.
 
 ### Tambahkan catatan rilis (opsional)
 
@@ -117,14 +119,14 @@ Panel desktop mengelola tabel `projects` dan `project_changelogs` melalui API se
 
 ```dotenv
 ADMIN_PASSWORD=<password-panjang-dan-unik>
-ADMIN_SESSION_SECRET=<rahasia-acak-opsional>
+ADMIN_SESSION_SECRET=<rahasia-acak-minimal-32-karakter-tanpa-spasi>
 ```
 
-Jangan gunakan awalan `VITE_` dan jangan commit `.env`. Jika `ADMIN_SESSION_SECRET` tidak diisi, server memakai `SUPABASE_SERVICE_ROLE_KEY` untuk menandatangani sesi. Salin nama variabel dari [`.env.example`](../.env.example), isi password pilihanmu secara lokal, lalu restart server.
+Jangan gunakan awalan `VITE_` dan jangan commit `.env`. `ADMIN_SESSION_SECRET` wajib diisi dengan rahasia acak minimal 32 karakter tanpa whitespace; jangan gunakan atau fallback ke `SUPABASE_SERVICE_ROLE_KEY`. Salin nama variabel dari [`.env.example`](../.env.example), isi password dan rahasia secara lokal, lalu restart server.
 
 Jalankan Vite dari folder utama dan buka `http://127.0.0.1:5173/admin/`. Password diverifikasi di server dan tidak dimasukkan ke bundle browser. Sesi memakai cookie `HttpOnly`, `SameSite=Strict`, berumur 30 menit. Password diminta saat membuka atau memuat ulang panel, dan saat tab browser disembunyikan; berpindah tabel atau memilih data tidak mengunci sesi.
 
-Untuk Vercel, tambahkan `ADMIN_PASSWORD` dan (disarankan) `ADMIN_SESSION_SECRET` di **Project → Settings → Environment Variables**, lalu deploy ulang. Jangan memasukkan kedua nilai tersebut ke variabel `VITE_*`.
+Untuk Vercel, tambahkan `ADMIN_PASSWORD` dan `ADMIN_SESSION_SECRET` di **Project → Settings → Environment Variables**, lalu deploy ulang. Jangan memasukkan kedua nilai tersebut ke variabel `VITE_*`.
 
 Pilih tabel dari sidebar, cari atau pilih baris dari daftar, lalu lihat detail, edit, buat, atau antrekan penghapusan. Perubahan tetap lokal sampai tombol **Commit changes**; satu pemanggilan `apply_projects_commit` menerapkan semua perubahan baris dalam satu transaksi database.
 
