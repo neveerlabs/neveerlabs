@@ -103,7 +103,7 @@ export async function handleProjectsRequest(
       const { data: projects, error: projectError } = await supabase
         .from("projects")
         .select(publicProjectColumns)
-        .eq("visibility", "public")
+        .in("visibility", ["public", "private"])
         .limit(500);
 
       if (projectError) throw projectError;
@@ -146,7 +146,7 @@ export async function handleProjectsRequest(
     const { data: projects, error: projectsError } = await supabase
       .from("projects")
       .select(publicProjectColumns)
-      .eq("visibility", "public")
+      .in("visibility", ["public", "private"])
       .order("sort_order", { ascending: true })
       .order("created_at", { ascending: false })
       .limit(500);

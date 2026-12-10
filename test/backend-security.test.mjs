@@ -12,12 +12,13 @@ const vite = await createServer({
 
 after(async () => vite.close());
 
-const [admin, blog, security, projects, projectPreview] = await Promise.all([
+const [admin, blog, security, projects, projectPreview, archive] = await Promise.all([
   vite.ssrLoadModule("/src/server/admin-handler.ts"),
   vite.ssrLoadModule("/src/server/blog-handler.ts"),
   vite.ssrLoadModule("/src/server/security.ts"),
   vite.ssrLoadModule("/api/projects.ts"),
   vite.ssrLoadModule("/src/server/project-preview.ts"),
+  vite.ssrLoadModule("/src/server/archive-handler.ts"),
 ]);
 
 function responseMock() {
@@ -332,36 +333,59 @@ describe("public data and validation boundaries", () => {
     );
   });
 
-  it("does not return private projects from the public projects endpoint", async () => {
+  it("includes public and private projects in listings and detail lookups", async () => {
+    const projectRows = [
+      { id: "public-id", name: "Public", visibility: "public", description: { en: "", zh: "" } },
+      { id: "private-id", name: "Private Project", visibility: "private", description: { en: "", zh: "" } },
+    ];
     const client = fakeClient({
-      projects: [
-        { id: "public-id", name: "Public", visibility: "public", description: { en: "", zh: "" } },
-        { id: "private-id", name: "Private", visibility: "private", description: { en: "", zh: "" } },
-      ],
+      projects: projectRows,
       project_changelogs: [],
       project_contributors: [],
     });
-    const response = responseMock();
+    const listResponse = responseMock();
     await projects.handleProjectsRequest(
-      { method: "GET", url: "/api/projects", headers: { host: "localhost" } },
-      response,
+      requestMock({ url: "/api/projects" }),
+      listResponse,
       env,
       () => client,
     );
-    assert.equal(response.statusCode, 200);
-    assert.deepEqual(response.body.map((project) => project.name), ["Public"]);
-    assert.equal(
-      client.calls.some((call) =>
-        call.table === "projects" &&
-        call.method === "eq" &&
-        call.column === "visibility" &&
-        call.value === "public"
-      ),
-      true,
+    assert.equal(listResponse.statusCode, 200);
+    assert.deepEqual(
+      listResponse.body.map((project) => project.name),
+      ["Public", "Private Project"],
     );
+
+    const detailResponse = responseMock();
+    await projects.handleProjectsRequest(
+      requestMock({ url: "/api/projects?name=private-project" }),
+      detailResponse,
+      env,
+      () => client,
+    );
+    assert.equal(detailResponse.statusCode, 200);
+    assert.equal(detailResponse.body.name, "Private Project");
+
+    const malformedResponse = responseMock();
+    await projects.handleProjectsRequest(
+      requestMock({ url: "/api/projects?name=../private-project" }),
+      malformedResponse,
+      env,
+      () => client,
+    );
+    assert.equal(malformedResponse.statusCode, 400);
+
+    const missingResponse = responseMock();
+    await projects.handleProjectsRequest(
+      requestMock({ url: "/api/projects?name=does-not-exist" }),
+      missingResponse,
+      env,
+      () => client,
+    );
+    assert.equal(missingResponse.statusCode, 404);
   });
 
-  it("does not render a private project through the preview endpoint", async () => {
+  it("renders private project previews and still returns 404 for missing projects", async () => {
     const client = fakeClient({
       projects: [
         {
@@ -383,8 +407,92 @@ describe("public data and validation boundaries", () => {
       env,
       () => client,
     );
-    assert.equal(response.statusCode, 404);
-    assert.equal(response.body, "Project not found.");
+    assert.equal(response.statusCode, 200);
+    assert.match(response.body, /Private Project/);
+    assert.match(response.body, /Hidden/);
+
+    const malformedResponse = responseMock();
+    await projectPreview.handleProjectPreviewRequest(
+      {
+        method: "GET",
+        url: "/api/project-preview?lang=en&name=../private-project",
+        headers: { host: "localhost:5173" },
+      },
+      malformedResponse,
+      env,
+      () => client,
+    );
+    assert.equal(malformedResponse.statusCode, 400);
+
+    const missingResponse = responseMock();
+    await projectPreview.handleProjectPreviewRequest(
+      {
+        method: "GET",
+        url: "/api/project-preview?lang=en&name=does-not-exist",
+        headers: { host: "localhost:5173" },
+      },
+      missingResponse,
+      env,
+      () => client,
+    );
+    assert.equal(missingResponse.statusCode, 404);
+  });
+
+  it("serves media belonging to private projects without accepting traversal paths", async () => {
+    const client = fakeClient({
+      projects: [
+        {
+          id: "private-project-id",
+          name: "Private Project",
+          visibility: "private",
+          primary_media: "https://cdn.example/cover.png",
+          media: ["https://cdn.example/gallery.webp"],
+        },
+      ],
+    });
+    const originalFetch = globalThis.fetch;
+    const fetchedUrls = [];
+    globalThis.fetch = async (input) => {
+      fetchedUrls.push(String(input));
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+    };
+
+    try {
+      const response = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/projects/private-project/archive/public/media/cover.png",
+          headers: { host: "localhost" },
+        }),
+        response,
+        env,
+        () => client,
+      );
+      assert.equal(response.statusCode, 200);
+      assert.deepEqual([...response.body], [1, 2, 3]);
+      assert.deepEqual(fetchedUrls, ["https://cdn.example/cover.png"]);
+
+      const traversalResponse = responseMock();
+      let clientCreated = false;
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/projects/private-project/archive/public/media/%2F..%2Fsecret.png",
+          headers: { host: "localhost" },
+        }),
+        traversalResponse,
+        env,
+        () => {
+          clientCreated = true;
+          return client;
+        },
+      );
+      assert.equal(traversalResponse.statusCode, 400);
+      assert.equal(clientCreated, false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("does not include error messages or secrets in log labels", () => {

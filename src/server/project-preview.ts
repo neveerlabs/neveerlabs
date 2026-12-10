@@ -179,7 +179,7 @@ export async function handleProjectPreviewRequest(
     const { data: projects, error } = await supabase
       .from("projects")
       .select("name,description,primary_media")
-      .eq("visibility", "public")
+      .in("visibility", ["public", "private"])
       .limit(500);
     if (error) throw error;
 

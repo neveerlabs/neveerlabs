@@ -7,6 +7,10 @@ import {
   type Environment,
 } from "./security.js";
 
+type ServiceRoleClientFactory = (
+  env: Environment,
+) => ReturnType<typeof createServiceRoleClient>;
+
 interface ArchiveRequest {
   method?: string;
   url?: string;
@@ -103,6 +107,7 @@ export async function handleReleaseArchiveRequest(
   request: ArchiveRequest,
   response: ArchiveResponse,
   env: Environment = process.env,
+  clientFactory: ServiceRoleClientFactory = createServiceRoleClient,
 ): Promise<void> {
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");
@@ -191,11 +196,11 @@ export async function handleReleaseArchiveRequest(
         response.status(400).json({ error: "Invalid project media path." });
         return;
       }
-      const supabase = createServiceRoleClient(env);
+      const supabase = clientFactory(env);
       const { data: projects, error: projectError } = await supabase
         .from("projects")
         .select("id,name,primary_media,media")
-        .eq("visibility", "public")
+        .in("visibility", ["public", "private"])
         .limit(500);
       if (projectError) throw projectError;
       const project = (projects ?? []).find(
@@ -288,7 +293,7 @@ export async function handleReleaseArchiveRequest(
         response.status(400).json({ error: "Invalid release asset path." });
         return;
       }
-      const supabase = createServiceRoleClient(env);
+      const supabase = clientFactory(env);
       const { data: projects, error: projectError } = await supabase
         .from("projects")
         .select("id,name")
@@ -396,7 +401,7 @@ export async function handleReleaseArchiveRequest(
       return;
     }
 
-    const supabase = createServiceRoleClient(env);
+    const supabase = clientFactory(env);
     const { data: projects, error: projectError } = await supabase
       .from("projects")
       .select("id,name")
