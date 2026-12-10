@@ -18,6 +18,7 @@ import type { Project } from "./types/projects";
 import { projectSlug, releaseVersionPath } from "./utils/projectSlug";
 import { AdminPage } from "./pages/AdminPage";
 import { ErrorPage } from "./pages/ErrorPage";
+import { BlogPage } from "./pages/BlogPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import {
   ProjectDetailPage,
@@ -46,9 +47,8 @@ type PageNavigationHandler = (
 
 function isUnderDevelopmentPage(
   page: Page,
-): page is "blog" | "privacy" | "terms" | "help" {
+): page is "privacy" | "terms" | "help" {
   return (
-    page === "blog" ||
     page === "privacy" ||
     page === "terms" ||
     page === "help"
@@ -114,15 +114,35 @@ function getPageFromPathname(pathname: string): Page {
     }
     return "not-found";
   }
+  if (pageSegment === "blog") {
+    if (segments.length === projectOffset + 1 ||
+      segments.length === projectOffset + 2) {
+      return "blog";
+    }
+    return "not-found";
+  }
   if (segments.length !== projectOffset + 1) return "not-found";
   if (pageSegment === "404") return "not-found";
   return pageSegment === "about" ||
-    pageSegment === "blog" ||
     pageSegment === "privacy" ||
     pageSegment === "terms" ||
     pageSegment === "help"
     ? pageSegment
     : "not-found";
+}
+
+function getBlogSlugFromPathname(pathname: string): string | null {
+  const segments = pathname.split("/").filter(Boolean);
+  const projectOffset = getLanguageFromPathname(pathname) ? 1 : 0;
+  if (
+    segments[projectOffset] !== "blog" ||
+    segments.length !== projectOffset + 2
+  ) return null;
+  try {
+    return decodeURIComponent(segments[projectOffset + 1]);
+  } catch {
+    return segments[projectOffset + 1];
+  }
 }
 
 function getProjectNameFromPathname(pathname: string): string | null {
@@ -160,6 +180,7 @@ function getLocalizedPath(
   page: Page,
   projectName?: string | null,
   releaseVersion?: string | null,
+  blogSlug?: string | null,
 ): string {
   if (page === "home") return `/${language}/`;
   if (page === "not-found") return `/${language}/404`;
@@ -171,6 +192,9 @@ function getLocalizedPath(
     return releaseVersion
       ? `${releasesPath}/${releaseVersionPath(releaseVersion)}`
       : releasesPath;
+  }
+  if (page === "blog" && blogSlug) {
+    return `/${language}/blog/${encodeURIComponent(blogSlug)}`;
   }
   return `/${language}/${page}`;
 }
@@ -915,10 +939,13 @@ function PageSections({
   projectsLoading,
   projectsError,
   releaseVersion,
+  blogSlug,
   onProjectNavigate,
   onProjectBack,
   onReleasesBack,
   onProjectsBack,
+  onBlogNavigate,
+  onBlogBack,
 }: {
   language: Language;
   page: Page;
@@ -928,10 +955,13 @@ function PageSections({
   projectsLoading: boolean;
   projectsError: string | null;
   releaseVersion: string | null;
+  blogSlug: string | null;
   onProjectNavigate: (name: string) => void;
   onProjectBack: () => void;
   onReleasesBack: () => void;
   onProjectsBack: () => void;
+  onBlogNavigate: (slug: string) => void;
+  onBlogBack: () => void;
 }) {
   const sectionClass =
     "mx-auto flex min-h-[calc(100vh-88px)] w-full max-w-4xl -translate-y-8 flex-col items-center justify-center px-5 py-10 text-center md:min-h-[calc(100vh-95px)] md:-translate-y-10 md:px-8 md:py-24";
@@ -1014,6 +1044,17 @@ function PageSections({
     );
   }
 
+  if (page === "blog") {
+    return (
+      <BlogPage
+        language={language}
+        slug={blogSlug}
+        onNavigate={onBlogNavigate}
+        onBack={onBlogBack}
+      />
+    );
+  }
+
   const text = pageCopy[language][page];
 
   if (isUnderDevelopmentPage(page)) {
@@ -1073,6 +1114,9 @@ function PortfolioApp() {
   const [releaseVersion, setReleaseVersion] = useState<string | null>(
     () => getProjectReleaseVersionFromPathname(window.location.pathname),
   );
+  const [blogSlug, setBlogSlug] = useState<string | null>(
+    () => getBlogSlugFromPathname(window.location.pathname),
+  );
   const [projects, setProjects] = useState<Project[]>([]);
   const [footerProjects, setFooterProjects] = useState<FooterProject[]>([]);
   const [footerProjectsError, setFooterProjectsError] = useState(false);
@@ -1086,6 +1130,7 @@ function PortfolioApp() {
     page: currentPage,
     projectName,
     releaseVersion,
+    blogSlug,
   });
   const hasLoadedProjects = useRef(false);
   const text = copy[language];
@@ -1157,6 +1202,10 @@ function PortfolioApp() {
               ? language === "en"
                 ? "Explore projects and software experiments by Neverlabs."
                 : "探索 Neverlabs 的项目与软件实验。"
+              : currentPage === "blog"
+                ? language === "en"
+                  ? "Ideas, experiments, and notes on building useful software."
+                  : "关于构建实用软件的想法、实验与记录。"
                 : isUnderDevelopmentPage(currentPage)
                   ? pageCopy[language][currentPage].description.join(" ")
                   : "";
@@ -1165,6 +1214,7 @@ function PortfolioApp() {
       currentPage,
       projectName,
       releaseVersion,
+      blogSlug,
     );
     const canonicalUrl = `${window.location.origin}${canonicalPath}`;
     const websiteTitle = "neverlabs — personal brand";
@@ -1213,6 +1263,7 @@ function PortfolioApp() {
     currentPage,
     projectName,
     releaseVersion,
+    blogSlug,
     selectedProject,
     projectsError,
   ]);
@@ -1281,11 +1332,13 @@ function PortfolioApp() {
     const initialReleaseVersion = getProjectReleaseVersionFromPathname(
       window.location.pathname,
     );
+    const initialBlogSlug = getBlogSlugFromPathname(window.location.pathname);
     const initialPath = getLocalizedPath(
       initialLanguage,
       initialPage,
       initialProjectName,
       initialReleaseVersion,
+      initialBlogSlug,
     );
     const initialUrl = `${initialPath}${window.location.search}${window.location.hash}`;
 
@@ -1298,6 +1351,7 @@ function PortfolioApp() {
       page: initialPage,
       projectName: initialProjectName,
       releaseVersion: initialReleaseVersion,
+      blogSlug: initialBlogSlug,
     };
 
     const historyState = window.history.state;
@@ -1308,7 +1362,9 @@ function PortfolioApp() {
 
     if (initialPage !== "home" && !hasAppHistoryEntry) {
       const fallbackPage =
-        initialPage === "project-releases"
+        initialPage === "blog" && initialBlogSlug
+          ? "blog"
+          : initialPage === "project-releases"
           ? "project-detail"
           : initialPage === "project-detail"
             ? "projects"
@@ -1317,6 +1373,8 @@ function PortfolioApp() {
         initialLanguage,
         fallbackPage,
         initialProjectName,
+        null,
+        null,
       );
       window.history.replaceState(
         { neverlabsRoute: fallbackPage },
@@ -1384,18 +1442,22 @@ function PortfolioApp() {
       const nextReleaseVersion = getProjectReleaseVersionFromPathname(
         window.location.pathname,
       );
+      let nextBlogSlug = getBlogSlugFromPathname(window.location.pathname);
 
       if (currentRoute.page === "project-detail") {
         if (nextPage !== "project-releases") {
           nextPage = "projects";
           nextProjectName = null;
         }
+      } else if (currentRoute.page === "blog" && nextPage === "blog") {
+        // Keep blog detail/list transitions within the blog history stack.
       } else if (
         currentRoute.page !== "home" &&
         currentRoute.page !== "project-releases"
       ) {
         nextPage = "home";
         nextProjectName = null;
+        nextBlogSlug = null;
       }
 
       const canonicalPath = getLocalizedPath(
@@ -1403,6 +1465,7 @@ function PortfolioApp() {
         nextPage,
         nextProjectName,
         nextReleaseVersion,
+        nextBlogSlug,
       );
       if (window.location.pathname !== canonicalPath) {
         window.history.replaceState(
@@ -1417,12 +1480,14 @@ function PortfolioApp() {
         page: nextPage,
         projectName: nextProjectName,
         releaseVersion: nextReleaseVersion,
+        blogSlug: nextBlogSlug,
       };
       flushSync(() => {
         setLanguage(nextLanguage);
         setCurrentPage(nextPage);
         setProjectName(nextProjectName);
         setReleaseVersion(nextReleaseVersion);
+        setBlogSlug(nextBlogSlug);
         setIsHeaderVisible(true);
       });
 
@@ -1465,12 +1530,14 @@ function PortfolioApp() {
     nextPage: Page,
     nextProjectName: string | null = null,
     nextReleaseVersion: string | null = null,
+    nextBlogSlug: string | null = null,
   ) => {
     if (
       nextLanguage === language &&
       nextPage === currentPage &&
       nextProjectName === projectName &&
-      nextReleaseVersion === releaseVersion
+      nextReleaseVersion === releaseVersion &&
+      nextBlogSlug === blogSlug
     ) {
       setIsHeaderVisible(true);
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1483,6 +1550,7 @@ function PortfolioApp() {
         nextPage,
         nextProjectName,
         nextReleaseVersion,
+        nextBlogSlug,
       )}${window.location.search}`;
       window.history.pushState({ neverlabsRoute: nextPage }, "", path);
       routeRef.current = {
@@ -1490,6 +1558,7 @@ function PortfolioApp() {
         page: nextPage,
         projectName: nextProjectName,
         releaseVersion: nextReleaseVersion,
+        blogSlug: nextBlogSlug,
       };
 
       flushSync(() => {
@@ -1497,6 +1566,7 @@ function PortfolioApp() {
         setCurrentPage(nextPage);
         setProjectName(nextProjectName);
         setReleaseVersion(nextReleaseVersion);
+        setBlogSlug(nextBlogSlug);
         setIsHeaderVisible(true);
       });
 
@@ -1571,6 +1641,7 @@ function PortfolioApp() {
     isChinese && "page-zh",
     currentPage === "projects" && "page-projects",
     currentPage === "about" && "page-about",
+    currentPage === "blog" && "page-blog",
     currentPage === "not-found" && "page-error",
   ]
     .filter(Boolean)
@@ -1641,7 +1712,7 @@ function PortfolioApp() {
               className={isChinese ? "language-option active" : "language-option"}
               type="button"
               onClick={() =>
-                beginNavigation("zh", currentPage, projectName, releaseVersion)
+                beginNavigation("zh", currentPage, projectName, releaseVersion, blogSlug)
               }
               aria-pressed={isChinese}
             >
@@ -1651,7 +1722,7 @@ function PortfolioApp() {
               className={!isChinese ? "language-option active" : "language-option"}
               type="button"
               onClick={() =>
-                beginNavigation("en", currentPage, projectName, releaseVersion)
+                beginNavigation("en", currentPage, projectName, releaseVersion, blogSlug)
               }
               aria-pressed={!isChinese}
             >
@@ -1670,6 +1741,7 @@ function PortfolioApp() {
         projectsLoading={projectsLoading}
         projectsError={projectsError}
         releaseVersion={releaseVersion}
+        blogSlug={blogSlug}
         onProjectNavigate={(name) =>
           beginNavigation(language, "project-detail", name)
         }
@@ -1680,6 +1752,10 @@ function PortfolioApp() {
           beginNavigation(language, "project-releases", projectName)
         }
         onProjectsBack={() => beginNavigation(language, "projects")}
+        onBlogNavigate={(slug) =>
+          beginNavigation(language, "blog", null, null, slug)
+        }
+        onBlogBack={() => beginNavigation(language, "blog")}
       />
 
       <div className="section-rule home-footer-rule" />

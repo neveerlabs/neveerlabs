@@ -3,6 +3,10 @@ import type { Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { handleAdminRequest } from "./src/server/admin-handler";
+import {
+  handleBlogAdminRequest,
+  handlePublicBlogRequest,
+} from "./src/server/blog-handler";
 import { handleReleaseArchiveRequest } from "./src/server/archive-handler";
 import { handleProjectPreviewRequest } from "./src/server/project-preview";
 import { handleProjectsRequest } from "./api/projects";
@@ -261,13 +265,65 @@ function localAdminApiPlugin(env: Record<string, string | undefined>): Plugin {
           return;
         }
 
-        void handleAdminRequest(
+        const adminRequest = {
+          method: request.method,
+          url: request.url,
+          headers: request.headers,
+          body: undefined,
+          [Symbol.asyncIterator]: request[Symbol.asyncIterator].bind(request),
+        };
+        const adminResponse = {
+          status(code: number) {
+            response.statusCode = code;
+            return this;
+          },
+          setHeader(name: string, value: string | number | readonly string[]) {
+            response.setHeader(name, value);
+            return this;
+          },
+          json(body: unknown) {
+            response.end(JSON.stringify(body));
+            return this;
+          },
+        };
+        const action = requestUrl.pathname.replace(/\/+$/, "").slice("/api/admin".length);
+        const handler = action === "/blog"
+          ? handleBlogAdminRequest
+          : handleAdminRequest;
+        void handler(adminRequest, adminResponse, env).catch((error: unknown) => {
+          server.config.logger.error(
+            error instanceof Error ? error.message : String(error),
+          );
+          if (!response.headersSent) {
+            response.statusCode = 500;
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
+          }
+          response.end(JSON.stringify({ error: "Admin request failed." }));
+        });
+      });
+    },
+  };
+}
+
+function localPublicBlogApiPlugin(env: Record<string, string | undefined>): Plugin {
+  return {
+    name: "local-public-blog-api",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const requestUrl = new URL(
+          request.url ?? "/",
+          `http://${request.headers.host ?? "localhost"}`,
+        );
+        if (requestUrl.pathname !== "/api/blog") {
+          next();
+          return;
+        }
+
+        void handlePublicBlogRequest(
           {
             method: request.method,
             url: request.url,
-            headers: request.headers,
-            body: undefined,
-            [Symbol.asyncIterator]: request[Symbol.asyncIterator].bind(request),
+            headers: { host: request.headers.host },
           },
           {
             status(code) {
@@ -292,7 +348,7 @@ function localAdminApiPlugin(env: Record<string, string | undefined>): Plugin {
             response.statusCode = 500;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
           }
-          response.end(JSON.stringify({ error: "Admin request failed." }));
+          response.end(JSON.stringify({ error: "Blog posts are temporarily unavailable." }));
         });
       });
     },
@@ -317,6 +373,7 @@ export default defineConfig(({ mode }) => {
       localProjectPreviewPlugin(env),
       localReleaseArchivePlugin(env),
       localAdminApiPlugin(env),
+      localPublicBlogApiPlugin(env),
     ],
   };
 });

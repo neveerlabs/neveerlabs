@@ -9,14 +9,14 @@ import { basename, dirname, extname } from "node:path";
 import { attachContributorAssignments } from "./contributor-data.js";
 import { trackDatabaseActivity } from "./database-activity.js";
 
-interface AdminRequest extends AsyncIterable<Uint8Array> {
+export interface AdminRequest extends AsyncIterable<Uint8Array> {
   method?: string;
   url?: string;
   headers: Record<string, string | string[] | undefined>;
   body?: unknown;
 }
 
-interface AdminResponse {
+export interface AdminResponse {
   status(code: number): AdminResponse;
   setHeader(
     name: string,
@@ -25,7 +25,7 @@ interface AdminResponse {
   json(body: unknown): AdminResponse;
 }
 
-type Environment = Record<string, string | undefined>;
+export type Environment = Record<string, string | undefined>;
 
 const cookieName = "neverlabs_admin_session";
 const sessionDurationSeconds = 30 * 60;
@@ -58,7 +58,7 @@ function respond(
   response.status(status).json(body);
 }
 
-async function readJsonBody(request: AdminRequest): Promise<unknown> {
+export async function readJsonBody(request: AdminRequest): Promise<unknown> {
   if (request.body !== undefined) {
     if (typeof request.body === "string") {
       if (Buffer.byteLength(request.body) > maxRequestBytes) {
@@ -99,7 +99,7 @@ function requestUrl(request: AdminRequest): URL {
   );
 }
 
-function isSameOrigin(request: AdminRequest, env: Environment): boolean {
+export function isSameOrigin(request: AdminRequest, env: Environment): boolean {
   const origin = header(request, "origin");
   const host = header(request, "host");
   if (!origin || !host) return false;
@@ -141,7 +141,7 @@ function getCookie(request: AdminRequest): string | null {
   return null;
 }
 
-function hasValidSession(request: AdminRequest, env: Environment): boolean {
+export function hasValidSession(request: AdminRequest, env: Environment): boolean {
   const secret = sessionSecret(env);
   const token = getCookie(request);
   if (!secret || !token) return false;
@@ -256,7 +256,7 @@ function getUploadContentType(fileName: string): string {
 }
 
 function getPublicStorageUrl(
-  supabase: ReturnType<typeof getSupabase>,
+  supabase: ReturnType<typeof createServiceRoleClient>,
   path: string,
 ): string {
   const publicUrl = supabase.storage.from(storageBucket).getPublicUrl(path).data.publicUrl;
@@ -320,7 +320,7 @@ function collectStorageReferences(
   }
 }
 
-function getSupabase(env: Environment) {
+export function createServiceRoleClient(env: Environment) {
   const url = env.SUPABASE_URL;
   const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !serviceRoleKey) {
@@ -332,7 +332,7 @@ function getSupabase(env: Environment) {
 }
 
 async function getAllRows(
-  supabase: ReturnType<typeof getSupabase>,
+  supabase: ReturnType<typeof createServiceRoleClient>,
   table: "projects" | "project_changelogs" | "contributors",
 ): Promise<unknown[]> {
   const rows: unknown[] = [];
@@ -360,7 +360,7 @@ async function getAllRows(
 }
 
 async function getRowsWithContributors(
-  supabase: ReturnType<typeof getSupabase>,
+  supabase: ReturnType<typeof createServiceRoleClient>,
   table: "projects" | "project_changelogs",
 ): Promise<unknown[]> {
   const rows = await getAllRows(supabase, table) as Array<{ id: string }>;
@@ -481,7 +481,7 @@ export async function handleAdminRequest(
   }
 
   try {
-    const supabase = getSupabase(env);
+    const supabase = createServiceRoleClient(env);
     await trackDatabaseActivity(supabase);
 
     if (method === "GET" && action === "/projects") {

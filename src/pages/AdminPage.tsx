@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import {
   ArrowDownToLine,
   ArrowUpRight,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
@@ -51,12 +52,29 @@ import { projectMediaPath } from "../utils/projectSlug";
 import "./AdminPage.css";
 
 type TableName = "projects" | "project_changelogs" | "contributors";
-type SectionName = "projects" | "changelogs" | "contributors" | "media";
+type SectionName = "projects" | "changelogs" | "contributors" | "media" | "blog";
 type Operation = "insert" | "update" | "delete";
 type ProjectRow = Omit<Project, "changelogs">;
 type ProjectDraft = Omit<ProjectRow, "id"> & { id?: string };
 type ChangelogDraft = Omit<ProjectChangelog, "id"> & { id?: string };
 type ContributorDraft = Omit<ProjectContributor, "id"> & { id?: string };
+interface BlogPost {
+  id: string;
+  slug: string;
+  title: LocalizedText;
+  excerpt: LocalizedText;
+  content: LocalizedText;
+  tags: string[];
+  cover_image: string | null;
+  status: "draft" | "published";
+  featured: boolean;
+  published_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+type BlogPostDraft = Omit<BlogPost, "id" | "created_at" | "updated_at"> & {
+  id?: string;
+};
 type ContributorReference = {
   project: ProjectRow;
   projectAssigned: boolean;
@@ -2674,6 +2692,403 @@ function getRowSubtitle(
   return [projectName, changelog.release].filter(Boolean).join(" · ");
 }
 
+function blogSlugFromTitle(title: string): string {
+  return title
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function newBlogPostDraft(): BlogPostDraft {
+  return {
+    slug: "",
+    title: { en: "", zh: "" },
+    excerpt: { en: "", zh: "" },
+    content: { en: "", zh: "" },
+    tags: [],
+    cover_image: null,
+    status: "draft",
+    featured: false,
+    published_at: null,
+  };
+}
+
+function BlogWorkspace({
+  posts,
+  loading,
+  error,
+  search,
+  onReload,
+  onSaved,
+  onDeleted,
+}: {
+  posts: BlogPost[];
+  loading: boolean;
+  error: string;
+  search: string;
+  onReload: () => void;
+  onSaved: (post: BlogPost) => void;
+  onDeleted: (id: string) => void;
+}) {
+  const [draft, setDraft] = useState<BlogPostDraft | null>(null);
+  const [language, setLanguage] = useState<Language>("en");
+  const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [formError, setFormError] = useState("");
+  const searchTerm = search.trim().toLocaleLowerCase();
+  const filteredPosts = posts.filter((post) =>
+    !searchTerm ||
+    [
+      post.title.en,
+      post.title.zh,
+      post.slug,
+      ...post.tags,
+    ].join(" ").toLocaleLowerCase().includes(searchTerm),
+  );
+
+  const editPost = (post: BlogPost) => {
+    setDraft({
+      ...post,
+      title: { ...post.title },
+      excerpt: { ...post.excerpt },
+      content: { ...post.content },
+      tags: [...post.tags],
+    });
+    setLanguage("en");
+    setFormError("");
+  };
+
+  const savePost = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!draft || saving) return;
+    setSaving(true);
+    setFormError("");
+    try {
+      const { id, slug, ...fields } = draft;
+      const generatedSlug = slug.trim() || blogSlugFromTitle(draft.title.en);
+      const body = generatedSlug ? { ...fields, slug: generatedSlug } : fields;
+      const saved = await adminRequest<BlogPost>(
+        id ? `/api/admin/blog?id=${encodeURIComponent(id)}` : "/api/admin/blog",
+        {
+          method: id ? "PUT" : "POST",
+          body,
+        },
+      );
+      onSaved(saved);
+      setDraft(null);
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : "Unable to save blog post.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deletePost = async (id: string) => {
+    setDeletingId(id);
+    setFormError("");
+    try {
+      await adminRequest<{ deleted: string }>(
+        `/api/admin/blog?id=${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+      );
+      onDeleted(id);
+      setConfirmDeleteId(null);
+      if (draft?.id === id) setDraft(null);
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : "Unable to delete blog post.");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const updateLocalized = (
+    field: "title" | "excerpt" | "content",
+    value: string,
+  ) => {
+    setDraft((current) => current
+      ? {
+          ...current,
+          [field]: { ...current[field], [language]: value },
+        }
+      : current);
+  };
+
+  return (
+    <div className="admin-blog-workspace">
+      <section aria-label="Blog posts" className="admin-blog-list">
+        <header className="admin-blog-list-header">
+          <div>
+            <span className="admin-eyebrow">CONTENT</span>
+            <h1>Blog posts</h1>
+            <p>{posts.length} post{posts.length === 1 ? "" : "s"}</p>
+          </div>
+          <div className="admin-heading-actions">
+            <button
+              aria-label="Refresh blog posts"
+              className="admin-icon-button"
+              disabled={loading}
+              onClick={onReload}
+              title="Refresh"
+              type="button"
+            >
+              <RefreshCw className={loading ? "admin-spinning" : ""} size={15} />
+            </button>
+            <button
+              className="admin-button admin-button-primary"
+              onClick={() => {
+                setDraft(newBlogPostDraft());
+                setLanguage("en");
+                setFormError("");
+              }}
+              type="button"
+            >
+              <Plus size={14} /> New post
+            </button>
+          </div>
+        </header>
+        {error && <p className="admin-blog-error" role="alert">{error}</p>}
+        {formError && <p className="admin-blog-error" role="alert">{formError}</p>}
+        <div className="admin-blog-post-list">
+          {loading && posts.length === 0 ? (
+            <div className="admin-blog-empty"><LoaderCircle className="admin-spinning" size={18} /> Loading posts</div>
+          ) : filteredPosts.length === 0 ? (
+            <div className="admin-blog-empty">
+              <BookOpen size={20} />
+              <strong>{searchTerm ? "No posts match" : "No blog posts yet"}</strong>
+              <span>{searchTerm ? "Try another search." : "Create a post to get started."}</span>
+            </div>
+          ) : filteredPosts.map((post) => (
+            <article
+              className={`admin-blog-post${draft?.id === post.id ? " selected" : ""}`}
+              key={post.id}
+            >
+              <button
+                className="admin-blog-post-main"
+                onClick={() => editPost(post)}
+                type="button"
+              >
+                <strong>{post.title.en || post.title.zh || "Untitled post"}</strong>
+                <code>/{post.slug}</code>
+                <span className="admin-blog-post-badges">
+                  <span className={`admin-blog-badge admin-blog-status-${post.status}`}>{post.status}</span>
+                  {post.featured && <span className="admin-blog-badge admin-blog-featured">Featured</span>}
+                </span>
+                {post.tags.length > 0 && (
+                  <span className="admin-blog-tags">
+                    {post.tags.map((tag) => <span key={tag}>{tag}</span>)}
+                  </span>
+                )}
+              </button>
+              <div className="admin-blog-post-actions">
+                <button
+                  aria-label={`Edit ${post.title.en || post.title.zh || post.slug}`}
+                  className="admin-icon-button"
+                  onClick={() => editPost(post)}
+                  title="Edit post"
+                  type="button"
+                >
+                  <Pencil size={14} />
+                </button>
+                <button
+                  aria-label={`Delete ${post.title.en || post.title.zh || post.slug}`}
+                  className="admin-icon-button admin-blog-delete-button"
+                  disabled={deletingId === post.id}
+                  onClick={() => {
+                    setConfirmDeleteId(post.id);
+                    setFormError("");
+                  }}
+                  title="Delete post"
+                  type="button"
+                >
+                  {deletingId === post.id
+                    ? <LoaderCircle className="admin-spinning" size={14} />
+                    : <Trash2 size={14} />}
+                </button>
+              </div>
+              {confirmDeleteId === post.id && (
+                <div className="admin-blog-delete-confirm">
+                  <span>Delete this post?</span>
+                  <button
+                    className="admin-button admin-button-quiet"
+                    disabled={deletingId === post.id}
+                    onClick={() => setConfirmDeleteId(null)}
+                    type="button"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    className="admin-button admin-button-danger"
+                    disabled={deletingId === post.id}
+                    onClick={() => void deletePost(post.id)}
+                    type="button"
+                  >
+                    {deletingId === post.id ? "Deleting…" : "Delete"}
+                  </button>
+                </div>
+              )}
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section aria-label="Blog post editor" className="admin-blog-editor">
+        {draft ? (
+          <form onSubmit={(event) => void savePost(event)}>
+            <header className="admin-blog-editor-header">
+              <div>
+                <span className="admin-eyebrow">{draft.id ? "EDIT POST" : "NEW POST"}</span>
+                <h2>{draft.title.en || draft.title.zh || "Untitled post"}</h2>
+              </div>
+              <div className="admin-editor-actions">
+                <button
+                  className="admin-button admin-button-quiet"
+                  disabled={saving}
+                  onClick={() => {
+                    setDraft(null);
+                    setFormError("");
+                  }}
+                  type="button"
+                >
+                  Cancel
+                </button>
+                <button className="admin-button admin-button-primary" disabled={saving} type="submit">
+                  {saving ? <><LoaderCircle className="admin-spinning" size={14} /> Saving…</> : "Save post"}
+                </button>
+              </div>
+            </header>
+
+            <div className="admin-blog-editor-scroll">
+              <div className="admin-blog-metadata">
+                <label className="admin-field">
+                  <span className="admin-field-label">Slug</span>
+                  <input
+                    className="admin-input"
+                    onChange={(event) => setDraft({ ...draft, slug: event.target.value })}
+                    placeholder={blogSlugFromTitle(draft.title.en) || "generated-from-english-title"}
+                    value={draft.slug}
+                  />
+                  <small className="admin-field-hint">
+                    Leave blank to generate{blogSlugFromTitle(draft.title.en) ? ` “${blogSlugFromTitle(draft.title.en)}”` : " from the English title"}.
+                  </small>
+                </label>
+                <label className="admin-field">
+                  <span className="admin-field-label">Status</span>
+                  <select
+                    className="admin-input"
+                    onChange={(event) => setDraft({
+                      ...draft,
+                      status: event.target.value as BlogPost["status"],
+                    })}
+                    value={draft.status}
+                  >
+                    <option value="draft">Draft</option>
+                    <option value="published">Published</option>
+                  </select>
+                </label>
+                <label className="admin-field">
+                  <span className="admin-field-label">Cover image</span>
+                  <input
+                    className="admin-input"
+                    onChange={(event) => setDraft({
+                      ...draft,
+                      cover_image: event.target.value || null,
+                    })}
+                    placeholder="Image URL or path"
+                    type="text"
+                    value={draft.cover_image ?? ""}
+                  />
+                </label>
+                <label className="admin-field">
+                  <span className="admin-field-label">Tags</span>
+                  <input
+                    className="admin-input"
+                    onChange={(event) => setDraft({
+                      ...draft,
+                      tags: event.target.value.split(",").map((tag) => tag.trim()).filter(Boolean),
+                    })}
+                    placeholder="design, engineering, updates"
+                    value={draft.tags.join(", ")}
+                  />
+                </label>
+                <label className="admin-blog-featured-toggle">
+                  <input
+                    checked={draft.featured}
+                    onChange={(event) => setDraft({ ...draft, featured: event.target.checked })}
+                    type="checkbox"
+                  />
+                  <span>Featured post</span>
+                </label>
+              </div>
+
+              <div className="admin-blog-language-tabs" role="tablist" aria-label="Post language">
+                {(["en", "zh"] as const).map((item) => (
+                  <button
+                    aria-selected={language === item}
+                    className={language === item ? "active" : ""}
+                    key={item}
+                    onClick={() => setLanguage(item)}
+                    role="tab"
+                    type="button"
+                  >
+                    {item === "en" ? "EN" : "ZH"}
+                  </button>
+                ))}
+              </div>
+
+              <div className="admin-blog-language-fields">
+                <label className="admin-field">
+                  <span className="admin-field-label">Title · {language.toUpperCase()}</span>
+                  <input
+                    className="admin-input"
+                    onChange={(event) => updateLocalized("title", event.target.value)}
+                    required={language === "en"}
+                    value={draft.title[language]}
+                  />
+                </label>
+                <label className="admin-field">
+                  <span className="admin-field-label">Excerpt · {language.toUpperCase()}</span>
+                  <textarea
+                    className="admin-textarea admin-blog-excerpt"
+                    onChange={(event) => updateLocalized("excerpt", event.target.value)}
+                    rows={3}
+                    value={draft.excerpt[language]}
+                  />
+                </label>
+                <div className="admin-blog-content-grid">
+                  <label className="admin-field">
+                    <span className="admin-field-label">Content · Markdown · {language.toUpperCase()}</span>
+                    <textarea
+                      className="admin-textarea admin-blog-content"
+                      onChange={(event) => updateLocalized("content", event.target.value)}
+                      placeholder="Write your post in Markdown…"
+                      value={draft.content[language]}
+                    />
+                  </label>
+                  <div className="admin-blog-preview">
+                    <span className="admin-field-label">Live preview · {language.toUpperCase()}</span>
+                    <div className="admin-blog-preview-content">
+                      <MarkdownContent source={draft.content[language]} />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </form>
+        ) : (
+          <div className="admin-blog-editor-empty">
+            <BookOpen size={25} />
+            <strong>Select a post to edit</strong>
+            <span>Choose an existing post or create a new bilingual Markdown article.</span>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
 export function AdminPage() {
   const [section, setSection] = useState<SectionName>("projects");
   const [expandedSections, setExpandedSections] = useState<Record<"projects" | "contributors", boolean>>({
@@ -2702,6 +3117,9 @@ export function AdminPage() {
   const [projects, setProjects] = useState<ProjectRow[]>([]);
   const [changelogs, setChangelogs] = useState<ProjectChangelog[]>([]);
   const [contributors, setContributors] = useState<ProjectContributor[]>([]);
+  const [blogPosts, setBlogPosts] = useState<BlogPost[]>([]);
+  const [blogLoading, setBlogLoading] = useState(false);
+  const [blogError, setBlogError] = useState("");
   const [staged, setStaged] = useState<Map<string, StagedChange>>(new Map());
   const [pendingUploads, setPendingUploads] = useState<Map<string, PendingUpload>>(new Map());
   const [mediaAssets, setMediaAssets] = useState<StorageMediaFile[] | null>(null);
@@ -2762,6 +3180,18 @@ export function AdminPage() {
       setError(caught instanceof Error ? caught.message : "Unable to copy error");
     }
   };
+
+  const loadBlogPosts = useCallback(async () => {
+    setBlogLoading(true);
+    setBlogError("");
+    try {
+      setBlogPosts(await adminRequest<BlogPost[]>("/api/admin/blog"));
+    } catch (caught) {
+      setBlogError(caught instanceof Error ? caught.message : "Could not load blog posts.");
+    } finally {
+      setBlogLoading(false);
+    }
+  }, []);
 
   const loadMediaLibrary = useCallback(async () => {
     setMediaLibraryLoading(true);
@@ -2914,6 +3344,10 @@ export function AdminPage() {
       active = false;
     };
   }, [authenticated]);
+
+  useEffect(() => {
+    if (authenticated) void loadBlogPosts();
+  }, [authenticated, loadBlogPosts]);
 
   useEffect(() => {
     if (staged.size === 0) return;
@@ -4556,6 +4990,25 @@ export function AdminPage() {
               )}
             </div>
 
+            <div className={`admin-tree-group${section === "blog" ? " current" : ""}`}>
+              <div className="admin-tree-table-row">
+                <button
+                  aria-current={section === "blog" ? "page" : undefined}
+                  className="admin-tree-table"
+                  onClick={() => {
+                    setSection("blog");
+                    setError("");
+                    setNotice("");
+                  }}
+                  type="button"
+                >
+                  <BookOpen size={15} />
+                  <span>Blog</span>
+                  {authenticated && <small>{blogPosts.length}</small>}
+                </button>
+              </div>
+            </div>
+
           </nav>
           <div className="admin-sidebar-footer">
             <a href="/" target="_blank" rel="noreferrer"><ArrowUpRight size={15} /> Open website</a>
@@ -4720,6 +5173,25 @@ export function AdminPage() {
             <section className="admin-panel admin-detail-panel">
               {dataLoading ? (
                 <div className="admin-detail-empty"><LoaderCircle className="admin-spinning" size={22} /><strong>Loading records</strong></div>
+              ) : section === "blog" ? (
+                <BlogWorkspace
+                  posts={blogPosts}
+                  loading={blogLoading}
+                  error={blogError}
+                  search={search}
+                  onReload={() => void loadBlogPosts()}
+                  onSaved={(post) => {
+                    setBlogPosts((current) => [
+                      post,
+                      ...current.filter((item) => item.id !== post.id),
+                    ]);
+                    setNotice("Blog post saved");
+                  }}
+                  onDeleted={(id) => {
+                    setBlogPosts((current) => current.filter((post) => post.id !== id));
+                    setNotice("Blog post deleted");
+                  }}
+                />
               ) : section === "media" ? (
                 selectedMedia ? (
                   <MediaLibraryDetail

@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { handleAdminRequest } from "../src/server/admin-handler.js";
+import { handleBlogAdminRequest } from "../src/server/blog-handler.js";
 
 interface AdminHandlerRequest extends AsyncIterable<Uint8Array> {
   method?: string;
@@ -20,6 +21,7 @@ const adminActions = new Set([
   "media/cleanup",
   "media/delete",
   "commit",
+  "blog",
 ]);
 
 export default async function adminHandler(
@@ -51,6 +53,11 @@ export default async function adminHandler(
     body: request.body,
     [Symbol.asyncIterator]: request[Symbol.asyncIterator].bind(request),
   };
+
+  if (action === "blog") {
+    await handleBlogAdminRequest(forwardedRequest, response);
+    return;
+  }
 
   await handleAdminRequest(forwardedRequest, response);
 }
