@@ -70,11 +70,25 @@ class FakeQuery {
     this.calls = calls;
     this.filters = [];
     this.columns = "*";
+    this.operation = "select";
+    this.payload = null;
   }
 
   select(columns) {
     this.columns = columns;
     this.calls.push({ table: this.table, method: "select", columns });
+    return this;
+  }
+
+  insert(values) {
+    this.operation = "insert";
+    this.payload = values;
+    return this;
+  }
+
+  update(values) {
+    this.operation = "update";
+    this.payload = values;
     return this;
   }
 
@@ -107,7 +121,23 @@ class FakeQuery {
   }
 
   selectedRows() {
+    if (this.operation === "insert") {
+      const row = { id: `test-blog-${this.rows.length + 1}`, ...this.payload };
+      this.rows.push(row);
+      this.operation = "select";
+      return this.columns === "*"
+        ? [row]
+        : [Object.fromEntries(this.columns.split(",").map((field) => {
+            const key = field.trim();
+            return [key, row[key]];
+          }).filter(([, value]) => value !== undefined))];
+    }
+
     const rows = this.rows.filter((row) => this.filters.every((filter) => filter(row)));
+    if (this.operation === "update") {
+      rows.forEach((row) => Object.assign(row, this.payload));
+      this.operation = "select";
+    }
     if (this.columns === "*") return rows;
     const fields = this.columns.split(",").map((field) => field.trim());
     return rows.map((row) => Object.fromEntries(
@@ -820,6 +850,140 @@ describe("public data and validation boundaries", () => {
       adminResponse.body.map((post) => post.slug).sort(),
       ["draft-post", "published-post"],
     );
+  });
+
+  it("preserves custom blog publish times and defaults published null times to now", async () => {
+    const cookie = await adminSessionCookie();
+    const requestBlog = async (method, url, body, rows = []) => {
+      const response = responseMock();
+      await blog.handleBlogAdminRequest(
+        requestMock({
+          method,
+          url,
+          headers: {
+            host: "localhost:5173",
+            origin: "http://localhost:5173",
+            cookie,
+            "content-type": "application/json",
+          },
+          body,
+        }),
+        response,
+        env,
+        () => fakeClient({ blog_posts: rows }),
+      );
+      return response;
+    };
+
+    const customDraftTime = "2026-04-03T10:15:00+02:00";
+    const customDraft = await requestBlog("POST", "/api/admin/blog", {
+      slug: "custom-draft-time",
+      status: "draft",
+      published_at: customDraftTime,
+    });
+    assert.equal(customDraft.statusCode, 201);
+    assert.equal(customDraft.body.published_at, "2026-04-03T08:15:00.000Z");
+
+    const customPublishedTime = "2026-05-04T11:30:00.000Z";
+    const customPublished = await requestBlog("POST", "/api/admin/blog", {
+      slug: "custom-published-time",
+      status: "published",
+      published_at: customPublishedTime,
+    });
+    assert.equal(customPublished.statusCode, 201);
+    assert.equal(customPublished.body.published_at, customPublishedTime);
+
+    const fallbackCreateStart = Date.now();
+    const fallbackCreate = await requestBlog("POST", "/api/admin/blog", {
+      slug: "published-time-fallback",
+      status: "published",
+      published_at: null,
+    });
+    const fallbackCreateEnd = Date.now();
+    assert.equal(fallbackCreate.statusCode, 201);
+    assert.ok(
+      Date.parse(fallbackCreate.body.published_at) >= fallbackCreateStart &&
+      Date.parse(fallbackCreate.body.published_at) <= fallbackCreateEnd,
+    );
+
+    const omittedCreateStart = Date.now();
+    const omittedCreate = await requestBlog("POST", "/api/admin/blog", {
+      slug: "published-time-omitted",
+      status: "published",
+    });
+    const omittedCreateEnd = Date.now();
+    assert.equal(omittedCreate.statusCode, 201);
+    assert.ok(
+      Date.parse(omittedCreate.body.published_at) >= omittedCreateStart &&
+      Date.parse(omittedCreate.body.published_at) <= omittedCreateEnd,
+    );
+
+    const postId = "550e8400-e29b-41d4-a716-446655440000";
+    const customUpdateTime = "2026-06-05T12:45:00.000Z";
+    const customUpdate = await requestBlog(
+      "PUT",
+      `/api/admin/blog?id=${postId}`,
+      { status: "published", published_at: customUpdateTime },
+      [{ id: postId, status: "draft", published_at: null }],
+    );
+    assert.equal(customUpdate.statusCode, 200);
+    assert.equal(customUpdate.body.published_at, customUpdateTime);
+
+    const fallbackUpdateStart = Date.now();
+    const fallbackUpdate = await requestBlog(
+      "PUT",
+      `/api/admin/blog?id=${postId}`,
+      { published_at: null },
+      [{ id: postId, status: "published", published_at: customUpdateTime }],
+    );
+    const fallbackUpdateEnd = Date.now();
+    assert.equal(fallbackUpdate.statusCode, 200);
+    assert.ok(
+      Date.parse(fallbackUpdate.body.published_at) >= fallbackUpdateStart &&
+      Date.parse(fallbackUpdate.body.published_at) <= fallbackUpdateEnd,
+    );
+
+    const fallbackOnPublishStart = Date.now();
+    const fallbackOnPublish = await requestBlog(
+      "PUT",
+      `/api/admin/blog?id=${postId}`,
+      { status: "published" },
+      [{ id: postId, status: "draft", published_at: null }],
+    );
+    const fallbackOnPublishEnd = Date.now();
+    assert.equal(fallbackOnPublish.statusCode, 200);
+    assert.ok(
+      Date.parse(fallbackOnPublish.body.published_at) >= fallbackOnPublishStart &&
+      Date.parse(fallbackOnPublish.body.published_at) <= fallbackOnPublishEnd,
+    );
+
+    const fallbackExistingPublishedStart = Date.now();
+    const fallbackExistingPublished = await requestBlog(
+      "PUT",
+      `/api/admin/blog?id=${postId}`,
+      { featured: true },
+      [{ id: postId, status: "published", published_at: null }],
+    );
+    const fallbackExistingPublishedEnd = Date.now();
+    assert.equal(fallbackExistingPublished.statusCode, 200);
+    assert.ok(
+      Date.parse(fallbackExistingPublished.body.published_at) >= fallbackExistingPublishedStart &&
+      Date.parse(fallbackExistingPublished.body.published_at) <= fallbackExistingPublishedEnd,
+    );
+
+    const invalidLocalTimestamp = await requestBlog("POST", "/api/admin/blog", {
+      slug: "invalid-local-time",
+      status: "published",
+      published_at: "2026-12-10T09:30",
+    });
+    assert.equal(invalidLocalTimestamp.statusCode, 422);
+
+    const invalidCalendarDate = await requestBlog("POST", "/api/admin/blog", {
+      slug: "invalid-calendar-date",
+      status: "published",
+      published_at: "2026-02-31T09:30:00Z",
+    });
+    assert.equal(invalidCalendarDate.statusCode, 422);
   });
 
   it("includes public and private projects in listings and detail lookups", async () => {

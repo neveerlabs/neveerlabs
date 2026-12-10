@@ -3764,6 +3764,12 @@
   white-space: nowrap;
 }
 
+.admin-blog-post-main > time {
+  color: #8a8e98;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
 .admin-blog-post-badges,
 .admin-blog-tags,
 .admin-blog-post-actions {

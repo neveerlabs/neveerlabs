@@ -83,9 +83,19 @@ function sanitizeTags(value: unknown): string[] | null {
 
 function parsePublishedAt(value: unknown): string | null | undefined {
   if (value === null) return null;
-  if (typeof value !== "string") return undefined;
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+  ) return undefined;
   const timestamp = Date.parse(value);
-  return Number.isNaN(timestamp) ? undefined : new Date(timestamp).toISOString();
+  const datePart = value.slice(0, 10);
+  const dateOnly = new Date(`${datePart}T00:00:00.000Z`);
+  if (
+    Number.isNaN(timestamp) ||
+    Number.isNaN(dateOnly.getTime()) ||
+    dateOnly.toISOString().slice(0, 10) !== datePart
+  ) return undefined;
+  return new Date(timestamp).toISOString();
 }
 
 export function getBlogInputError(input: Record<string, unknown>): string | null {

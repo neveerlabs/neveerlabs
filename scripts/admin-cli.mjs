@@ -115,10 +115,13 @@ Examples:
   npm run admin:cli -- projects update --id <uuid> --data '{"visibility":"public"}'
   npm run admin:cli -- projects delete --id <uuid>
   npm run admin:cli -- blog get --slug building-small-reliable-apis
-  npm run admin:cli -- blog create --file ./blog-post.json
+  npm run admin:cli -- blog create --file ./blog-post.json --published-at "2026-12-10T09:30:00Z"
+  npm run admin:cli -- blog update --id <uuid> --published-at "2026-12-10 09:30"
+  npm run admin:cli -- blog update --id <uuid> --published-at clear
   npm run admin:cli -- blog delete --id <uuid> --yes
 
 Deletes require an interactive confirmation, or --yes in non-interactive use.
+Blog list/get output includes published_at as an ISO timestamp or null. Use an ISO timestamp or a local YYYY-MM-DD HH:mm value; clear/empty uses the current time when the post is published.
 Seed inserts missing sample slugs and updates only cover_image on existing sample slugs.`;
 
 function parseArguments(values) {
@@ -176,6 +179,63 @@ async function getData(options) {
     return parseObject(await readFile(options.file, "utf8"), "--file contents");
   }
   throw new Error("Provide record fields with --data '{...}' or --file path.");
+}
+
+function normalizePublishedAt(value) {
+  if (value === null) return null;
+  if (typeof value !== "string") {
+    throw new Error("--published-at / published_at must be a timestamp, clear, or empty.");
+  }
+  const input = value.trim();
+  if (!input || /^(?:clear|null)$/i.test(input)) return null;
+
+  const localMatch = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(input);
+  let date;
+  if (localMatch) {
+    date = new Date(input.replace(" ", "T"));
+    const expected = localMatch.slice(1, 7).map((part) => Number(part ?? 0));
+    if (
+      Number.isNaN(date.getTime()) ||
+      date.getFullYear() !== expected[0] ||
+      date.getMonth() + 1 !== expected[1] ||
+      date.getDate() !== expected[2] ||
+      date.getHours() !== expected[3] ||
+      date.getMinutes() !== expected[4] ||
+      date.getSeconds() !== expected[5]
+    ) {
+      throw new Error("published_at must be a valid ISO timestamp or local date/time.");
+    }
+  } else if (
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(input)
+  ) {
+    date = new Date(input);
+    const datePart = input.slice(0, 10);
+    const dateOnly = new Date(`${datePart}T00:00:00.000Z`);
+    if (
+      Number.isNaN(date.getTime()) ||
+      Number.isNaN(dateOnly.getTime()) ||
+      dateOnly.toISOString().slice(0, 10) !== datePart
+    ) {
+      throw new Error("published_at must be a valid ISO timestamp or local date/time.");
+    }
+  } else {
+    throw new Error("published_at must be an ISO timestamp or local YYYY-MM-DD HH:mm value.");
+  }
+  return date.toISOString();
+}
+
+function prepareBlogPublishedAt(values, options, action) {
+  if (options["published-at"] !== undefined) {
+    if (!["create", "update"].includes(action)) {
+      throw new Error("--published-at is only valid for blog create/update.");
+    }
+    if ("published_at" in values) {
+      throw new Error("Set published_at in either --data/--file or --published-at, not both.");
+    }
+    values.published_at = normalizePublishedAt(options["published-at"]);
+  } else if ("published_at" in values) {
+    values.published_at = normalizePublishedAt(values.published_at);
+  }
 }
 
 function printJson(value) {
@@ -315,6 +375,12 @@ async function main() {
   if (!["list", "get", "create", "update", "delete"].includes(action)) {
     throw new Error(`Unknown action "${action}".\n\n${usage}`);
   }
+  if (
+    options["published-at"] !== undefined &&
+    (table !== "blog_posts" || !["create", "update"].includes(action))
+  ) {
+    throw new Error("--published-at is only valid for blog create/update.");
+  }
 
   const supabase = createSupabaseClient();
 
@@ -356,6 +422,12 @@ async function main() {
     if ("id" in values) {
       throw new Error("Do not provide id; the database generates it.");
     }
+    if (table === "blog_posts") {
+      prepareBlogPublishedAt(values, options, action);
+      if (values.status === "published" && values.published_at == null) {
+        values.published_at = new Date().toISOString();
+      }
+    }
     const { data, error } = await supabase
       .from(table)
       .insert(values)
@@ -372,7 +444,33 @@ async function main() {
   }
 
   if (action === "update") {
-    const values = await getData(options);
+    const values = options.data !== undefined || options.file !== undefined
+      ? await getData(options)
+      : table === "blog_posts" && options["published-at"] !== undefined
+        ? {}
+        : await getData(options);
+    if (table === "blog_posts") {
+      prepareBlogPublishedAt(values, options, action);
+      if (
+        values.status !== "draft" &&
+        (values.published_at === undefined || values.published_at === null)
+      ) {
+        const { data: current, error: currentError } = await supabase
+          .from(table)
+          .select("status,published_at")
+          .eq("id", id)
+          .maybeSingle();
+        if (currentError) throw currentError;
+        if (!current) throw new Error("blog record not found; no row was updated.");
+        const status = values.status ?? current.status;
+        const publishedAt = values.published_at === undefined
+          ? current.published_at
+          : values.published_at;
+        if (status === "published" && publishedAt === null) {
+          values.published_at = new Date().toISOString();
+        }
+      }
+    }
     if (Object.keys(values).length === 0 || "id" in values) {
       throw new Error("Update data must contain fields and must not include id.");
     }

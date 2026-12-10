@@ -2703,6 +2703,29 @@ function blogSlugFromTitle(title: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+function publishedAtToLocalInput(value: string | null): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 16);
+}
+
+function localInputToPublishedAt(value: string | null): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new Error("Enter a valid publish date and time.");
+  }
+  return date.toISOString();
+}
+
+function formatPublishedAt(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
 function newBlogPostDraft(): BlogPostDraft {
   return {
     slug: "",
@@ -2758,6 +2781,7 @@ function BlogWorkspace({
       excerpt: { ...post.excerpt },
       content: { ...post.content },
       tags: [...post.tags],
+      published_at: publishedAtToLocalInput(post.published_at),
     });
     setLanguage("en");
     setFormError("");
@@ -2771,7 +2795,11 @@ function BlogWorkspace({
     try {
       const { id, slug, ...fields } = draft;
       const generatedSlug = slug.trim() || blogSlugFromTitle(draft.title.en);
-      const body = generatedSlug ? { ...fields, slug: generatedSlug } : fields;
+      const body = {
+        ...fields,
+        published_at: localInputToPublishedAt(fields.published_at),
+        ...(generatedSlug ? { slug: generatedSlug } : {}),
+      };
       const saved = await adminRequest<BlogPost>(
         id ? `/api/admin/blog?id=${encodeURIComponent(id)}` : "/api/admin/blog",
         {
@@ -2883,6 +2911,11 @@ function BlogWorkspace({
                     {post.tags.map((tag) => <span key={tag}>{tag}</span>)}
                   </span>
                 )}
+                {post.published_at && (
+                  <time dateTime={post.published_at}>
+                    Publish time · {formatPublishedAt(post.published_at)}
+                  </time>
+                )}
               </button>
               <div className="admin-blog-post-actions">
                 <button
@@ -2990,6 +3023,31 @@ function BlogWorkspace({
                     <option value="published">Published</option>
                   </select>
                 </label>
+                <div className="admin-field">
+                  <label className="admin-field-label" htmlFor="admin-blog-published-at">
+                    Publish Date &amp; Time
+                  </label>
+                  <input
+                    className="admin-input"
+                    id="admin-blog-published-at"
+                    onChange={(event) => setDraft({
+                      ...draft,
+                      published_at: event.target.value || null,
+                    })}
+                    type="datetime-local"
+                    value={draft.published_at ?? ""}
+                  />
+                  <small className="admin-field-hint">
+                    Uses your local time. Clear it to use the current time when publishing.
+                  </small>
+                  <button
+                    className="admin-button admin-button-quiet"
+                    onClick={() => setDraft({ ...draft, published_at: null })}
+                    type="button"
+                  >
+                    Clear / use current time on publish
+                  </button>
+                </div>
                 <label className="admin-field">
                   <span className="admin-field-label">Cover image</span>
                   <input
