@@ -307,6 +307,7 @@ describe("admin request security", () => {
     });
     const clientFactory = () => client;
     const requests = [
+      ["logout", "POST", {}],
       ["projects", "GET"],
       ["changelogs", "GET"],
       ["contributors", "GET"],
@@ -339,6 +340,80 @@ describe("admin request security", () => {
       );
       assert.equal(response.statusCode, 200, action);
     }
+
+    const duplicateRewriteLogout = responseMock();
+    await adminApi.handleAdminApiRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin-handler?adminAction=logout&action=logout&action=logout&0=logout&0=logout",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          "content-type": "application/json",
+        },
+        body: {},
+        query: { adminAction: "logout" },
+      }),
+      duplicateRewriteLogout,
+      env,
+      clientFactory,
+    );
+    assert.equal(duplicateRewriteLogout.statusCode, 200);
+    assert.match(duplicateRewriteLogout.headers["set-cookie"], /Max-Age=0/);
+
+    const localLogout = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/logout",
+        headers: {
+          host: "127.0.0.1:5173",
+          origin: "http://127.0.0.1:5173",
+          "content-type": "application/json",
+        },
+        body: {},
+      }),
+      localLogout,
+      env,
+    );
+    assert.equal(localLogout.statusCode, 200);
+    assert.match(localLogout.headers["set-cookie"], /Max-Age=0/);
+
+    const productionLogout = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/logout",
+        headers: {
+          host: "neverlabs.example",
+          origin: "https://neverlabs.example",
+          "x-forwarded-proto": "https",
+          "content-type": "application/json",
+        },
+        body: {},
+      }),
+      productionLogout,
+      { ...env, NODE_ENV: "production" },
+    );
+    assert.equal(productionLogout.statusCode, 200);
+    assert.match(productionLogout.headers["set-cookie"], /; Secure$/);
+
+    const unexpectedLogoutQuery = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/logout?debug=1",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          "content-type": "application/json",
+        },
+        body: {},
+      }),
+      unexpectedLogoutQuery,
+      env,
+    );
+    assert.equal(unexpectedLogoutQuery.statusCode, 400);
 
     let clientCreated = false;
     const unexpected = responseMock();

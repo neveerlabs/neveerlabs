@@ -38,21 +38,19 @@ export function forwardedAdminUrl(
 ): string {
   const parsedUrl = new URL(requestUrl ?? "/api/admin-handler", "http://localhost");
   const query = new URLSearchParams(parsedUrl.search);
-  if (parsedUrl.pathname.replace(/\/+$/, "") === "/api/admin-handler") {
-    const actionParts = action.split("/");
-    for (const key of [...new Set(query.keys())]) {
-      const values = query.getAll(key);
-      if (values.length !== 1) continue;
-
-      const value = values[0];
-      const numericIndex = /^\d+$/.test(key) ? Number(key) : -1;
-      const isInternalAction =
-        key === "adminAction" && value === action;
-      const isInternalWildcard =
-        (key === "action" && value === action) ||
-        (numericIndex >= 0 &&
-          (value === action || value === actionParts[numericIndex]));
-      if (isInternalAction || isInternalWildcard) query.delete(key);
+  const actionParts = action.split("/");
+  for (const key of [...new Set(query.keys())]) {
+    const values = query.getAll(key);
+    const numericIndex = /^\d+$/.test(key) ? Number(key) : -1;
+    const isInternalAction =
+      key === "adminAction" && values.every((value) => value === action);
+    const isInternalWildcard =
+      (key === "action" && values.every((value) => value === action)) ||
+      (numericIndex >= 0 &&
+        actionParts[numericIndex] !== undefined &&
+        values.every((value) => value === actionParts[numericIndex]));
+    if (values.length > 0 && (isInternalAction || isInternalWildcard)) {
+      query.delete(key);
     }
   }
 

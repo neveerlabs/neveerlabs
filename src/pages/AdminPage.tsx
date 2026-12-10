@@ -486,6 +486,8 @@ async function clearAdminSession(): Promise<void> {
     method: "POST",
     credentials: "same-origin",
     keepalive: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
   });
   if (!response.ok) {
     throw new Error(`Unable to lock the admin session (${response.status}).`);
