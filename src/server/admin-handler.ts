@@ -1,13 +1,22 @@
-import { createClient } from "@supabase/supabase-js";
 import {
   createHash,
   createHmac,
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
+import { isIP } from "node:net";
 import { basename, dirname, extname } from "node:path";
 import { attachContributorAssignments } from "./contributor-data.js";
 import { trackDatabaseActivity } from "./database-activity.js";
+import {
+  createServiceRoleClient,
+  logSafeError,
+  RequestBodyError,
+  ServerConfigurationError,
+  type Environment,
+} from "./security.js";
+
+export type { Environment } from "./security.js";
 
 export interface AdminRequest extends AsyncIterable<Uint8Array> {
   method?: string;
@@ -24,8 +33,6 @@ export interface AdminResponse {
   ): AdminResponse;
   json(body: unknown): AdminResponse;
 }
-
-export type Environment = Record<string, string | undefined>;
 
 const cookieName = "neverlabs_admin_session";
 const sessionDurationSeconds = 30 * 60;
@@ -47,7 +54,8 @@ const failedLogins = new Map<string, { count: number; resetAt: number }>();
 
 function header(request: AdminRequest, name: string): string {
   const value = request.headers[name.toLowerCase()];
-  return Array.isArray(value) ? value[0] ?? "" : value ?? "";
+  if (Array.isArray(value)) return value.length === 1 ? value[0] ?? "" : "";
+  return value ?? "";
 }
 
 function respond(
@@ -62,18 +70,27 @@ export async function readJsonBody(request: AdminRequest): Promise<unknown> {
   if (request.body !== undefined) {
     if (typeof request.body === "string") {
       if (Buffer.byteLength(request.body) > maxRequestBytes) {
-        throw new Error("Request body is too large.");
+        throw new RequestBodyError("Request body is too large.", 413);
       }
-      return JSON.parse(request.body);
+      return parseJson(request.body);
     }
     if (Buffer.isBuffer(request.body)) {
       if (request.body.byteLength > maxRequestBytes) {
-        throw new Error("Request body is too large.");
+        throw new RequestBodyError("Request body is too large.", 413);
       }
-      return JSON.parse(request.body.toString("utf8"));
+      return parseJson(request.body.toString("utf8"));
     }
-    if (Buffer.byteLength(JSON.stringify(request.body)) > maxRequestBytes) {
-      throw new Error("Request body is too large.");
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(request.body);
+    } catch {
+      throw new RequestBodyError("Request body must be valid JSON.", 400);
+    }
+    if (typeof serialized !== "string") {
+      throw new RequestBodyError("Request body must be valid JSON.", 400);
+    }
+    if (Buffer.byteLength(serialized) > maxRequestBytes) {
+      throw new RequestBodyError("Request body is too large.", 413);
     }
     return request.body;
   }
@@ -83,20 +100,29 @@ export async function readJsonBody(request: AdminRequest): Promise<unknown> {
   for await (const chunk of request) {
     bytes += chunk.byteLength;
     if (bytes > maxRequestBytes) {
-      throw new Error("Request body is too large.");
+      throw new RequestBodyError("Request body is too large.", 413);
     }
     chunks.push(chunk);
   }
 
   const body = Buffer.concat(chunks).toString("utf8");
-  return body ? JSON.parse(body) : {};
+  return body ? parseJson(body) : {};
+}
+
+function parseJson(body: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new RequestBodyError("Request body must be valid JSON.", 400);
+  }
+}
+
+export function hasJsonContentType(request: AdminRequest): boolean {
+  return /^application\/json(?:\s*;|$)/i.test(header(request, "content-type").trim());
 }
 
 function requestUrl(request: AdminRequest): URL {
-  return new URL(
-    request.url ?? "/api/admin",
-    `http://${header(request, "host") || "localhost"}`,
-  );
+  return new URL(request.url ?? "/api/admin", "http://localhost");
 }
 
 export function isSameOrigin(request: AdminRequest, env: Environment): boolean {
@@ -105,12 +131,31 @@ export function isSameOrigin(request: AdminRequest, env: Environment): boolean {
   if (!origin || !host) return false;
 
   try {
-    const protocol =
-      header(request, "x-forwarded-proto").split(",")[0] ||
+    const forwardedProtocol = header(request, "x-forwarded-proto").trim();
+    if (forwardedProtocol.includes(",")) return false;
+    const protocol = forwardedProtocol ||
       (env.NODE_ENV === "production" ? "https" : "http");
+    if (protocol !== "http" && protocol !== "https") return false;
+
     const parsedOrigin = new URL(origin);
+    const parsedHost = new URL(`${protocol}://${host}`);
+    if (
+      parsedOrigin.username ||
+      parsedOrigin.password ||
+      parsedOrigin.pathname !== "/" ||
+      parsedOrigin.search ||
+      parsedOrigin.hash ||
+      parsedHost.username ||
+      parsedHost.password ||
+      parsedHost.pathname !== "/" ||
+      parsedHost.search ||
+      parsedHost.hash
+    ) {
+      return false;
+    }
+
     return (
-      parsedOrigin.host.toLowerCase() === host.toLowerCase() &&
+      parsedOrigin.host.toLowerCase() === parsedHost.host.toLowerCase() &&
       parsedOrigin.protocol === `${protocol}:`
     );
   } catch {
@@ -119,7 +164,8 @@ export function isSameOrigin(request: AdminRequest, env: Environment): boolean {
 }
 
 function sessionSecret(env: Environment): string | null {
-  return env.ADMIN_SESSION_SECRET || env.SUPABASE_SERVICE_ROLE_KEY || null;
+  const secret = (env.ADMIN_SESSION_SECRET || env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  return secret.length >= 32 && !/\s/.test(secret) ? secret : null;
 }
 
 function sessionSignature(payload: string, secret: string): string {
@@ -134,11 +180,14 @@ function safeEqual(left: string, right: string): boolean {
 
 function getCookie(request: AdminRequest): string | null {
   const cookies = header(request, "cookie").split(";");
+  const sessionCookies: string[] = [];
   for (const cookie of cookies) {
     const [name, ...valueParts] = cookie.trim().split("=");
-    if (name === cookieName) return valueParts.join("=") || null;
+    if (name === cookieName) sessionCookies.push(valueParts.join("="));
   }
-  return null;
+  return sessionCookies.length === 1 && sessionCookies[0].length <= 512
+    ? sessionCookies[0] || null
+    : null;
 }
 
 export function hasValidSession(request: AdminRequest, env: Environment): boolean {
@@ -146,13 +195,20 @@ export function hasValidSession(request: AdminRequest, env: Environment): boolea
   const token = getCookie(request);
   if (!secret || !token) return false;
 
-  const [expiresAt, nonce, signature, ...rest] = token.split(".");
+  const [expiresAtText, nonce, signature, ...rest] = token.split(".");
+  const expiresAt = Number(expiresAtText);
+  const now = Math.floor(Date.now() / 1000);
   if (
     rest.length > 0 ||
-    !expiresAt ||
+    !expiresAtText ||
     !nonce ||
     !signature ||
-    Number(expiresAt) <= Math.floor(Date.now() / 1000)
+    !/^\d{10}$/.test(expiresAtText) ||
+    !/^[0-9a-f-]{36}$/i.test(nonce) ||
+    !/^[A-Za-z0-9_-]{43}$/.test(signature) ||
+    !Number.isSafeInteger(expiresAt) ||
+    expiresAt <= now ||
+    expiresAt > now + sessionDurationSeconds + 60
   ) {
     return false;
   }
@@ -198,11 +254,14 @@ function clearSessionCookie(
 }
 
 function getClientKey(request: AdminRequest): string {
-  return (
-    header(request, "x-forwarded-for").split(",")[0]?.trim() ||
-    header(request, "x-real-ip") ||
-    "unknown"
-  );
+  const realIp = header(request, "x-real-ip").trim();
+  if (isIP(realIp)) return realIp;
+
+  const forwardedIps = header(request, "x-forwarded-for")
+    .split(",")
+    .map((ip) => ip.trim())
+    .filter(isIP);
+  return forwardedIps.at(-1) ?? "unknown";
 }
 
 function isLoginBlocked(request: AdminRequest): boolean {
@@ -216,12 +275,20 @@ function isLoginBlocked(request: AdminRequest): boolean {
 }
 
 function recordFailedLogin(request: AdminRequest): void {
+  const now = Date.now();
+  for (const [key, entry] of failedLogins) {
+    if (entry.resetAt <= now) failedLogins.delete(key);
+  }
   const key = getClientKey(request);
   const current = failedLogins.get(key);
-  if (!current || current.resetAt <= Date.now()) {
+  if (!current) {
+    if (failedLogins.size >= 10_000) {
+      const oldest = failedLogins.keys().next().value;
+      if (oldest) failedLogins.delete(oldest);
+    }
     failedLogins.set(key, {
       count: 1,
-      resetAt: Date.now() + 15 * 60 * 1000,
+      resetAt: now + 15 * 60 * 1000,
     });
     return;
   }
@@ -231,8 +298,10 @@ function recordFailedLogin(request: AdminRequest): void {
 function validateStoragePath(path: unknown): path is string {
   return (
     typeof path === "string" &&
+    path.length <= 1024 &&
     path.startsWith("admin/") &&
     !path.includes("\\") &&
+    !/[\u0000-\u001f\u007f]/.test(path) &&
     path.split("/").every((segment) => segment && segment !== "." && segment !== "..")
   );
 }
@@ -274,6 +343,7 @@ function validateMediaObjectPath(path: unknown): path is string {
     path.length <= 1024 &&
     !path.startsWith("/") &&
     !path.includes("\\") &&
+    !/[\u0000-\u001f\u007f]/.test(path) &&
     path.split("/").every((segment) => segment && segment !== "." && segment !== "..")
   );
 }
@@ -318,17 +388,6 @@ function collectStorageReferences(
       collectStorageReferences(item, candidates, matches),
     );
   }
-}
-
-export function createServiceRoleClient(env: Environment) {
-  const url = env.SUPABASE_URL;
-  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceRoleKey) {
-    throw new Error("Supabase server credentials are not configured.");
-  }
-  return createClient(url, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
 }
 
 async function getAllRows(
@@ -383,8 +442,10 @@ function safeStoragePrefix(value: string | null): string | null {
   if (!value) return "";
   const segments = value.split("/");
   if (
+    value.length > 1024 ||
     value.startsWith("/") ||
     value.includes("\\") ||
+    /[\u0000-\u001f\u007f]/.test(value) ||
     segments.some((segment) => !segment || segment === "." || segment === "..")
   ) {
     return null;
@@ -392,21 +453,276 @@ function safeStoragePrefix(value: string | null): string | null {
   return value;
 }
 
-function isCommitChange(value: unknown): boolean {
+const commitRecordFields = {
+  contributors: ["id", "name", "url"],
+  projects: [
+    "id", "name", "visibility", "platform", "description", "framework",
+    "keyword", "primary_media", "media", "url", "created_at", "completed_at",
+    "sort_order", "footer_pin_order", "contributors",
+  ],
+  project_changelogs: [
+    "id", "project_id", "title", "version", "release", "description",
+    "media", "assets", "contributors", "released_at",
+  ],
+} as const;
+
+function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key));
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function isTimestamp(value: unknown, nullable = false): boolean {
+  return (nullable && value === null) ||
+    (typeof value === "string" && Number.isFinite(Date.parse(value)));
+}
+
+function isSafeWebUrl(
+  value: unknown,
+  allowLocalPath = false,
+  httpsOnly = false,
+): boolean {
+  if (allowLocalPath && typeof value === "string" && value.startsWith("/")) {
+    if (
+      value.startsWith("//") ||
+      value.length > 2048 ||
+      /[\u0000-\u001f\u007f\\]/.test(value)
+    ) return false;
+    const path = value.split(/[?#]/, 1)[0]!;
+    for (const segment of path.split("/")) {
+      try {
+        const decoded = decodeURIComponent(segment);
+        if (
+          decoded === "." ||
+          decoded === ".." ||
+          decoded.includes("/") ||
+          decoded.includes("\\")
+        ) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (typeof value !== "string" || value.length > 2048 || /[\u0000-\u0020\u007f]/.test(value)) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || (!httpsOnly && url.protocol === "http:")) &&
+      Boolean(url.hostname) &&
+      !url.username &&
+      !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function isStringArray(
+  value: unknown,
+  maxItems: number,
+  maxLength: number,
+): value is string[] {
+  return Array.isArray(value) &&
+    value.length <= maxItems &&
+    value.every((item) =>
+      typeof item === "string" &&
+      item.trim().length <= maxLength &&
+      !/[\u0000-\u001f\u007f]/.test(item)
+    );
+}
+
+function isLocalizedTextInput(value: unknown, maxLength: number): boolean {
+  return Boolean(value) &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    hasOnlyKeys(value as Record<string, unknown>, ["en", "zh"]) &&
+    typeof (value as Record<string, unknown>).en === "string" &&
+    typeof (value as Record<string, unknown>).zh === "string" &&
+    ((value as Record<string, string>).en.length <= maxLength) &&
+    ((value as Record<string, string>).zh.length <= maxLength);
+}
+
+function isContributorIds(value: unknown): boolean {
+  return value === null ||
+    (Array.isArray(value) && value.length <= 100 && value.every(isUuid));
+}
+
+function isReleaseAssets(value: unknown): boolean {
+  return value === null ||
+    (Array.isArray(value) &&
+      value.length <= 100 &&
+      value.every((asset) =>
+        Boolean(asset) &&
+        typeof asset === "object" &&
+        !Array.isArray(asset) &&
+        hasOnlyKeys(asset as Record<string, unknown>, ["name", "url", "size", "contentType"]) &&
+        typeof (asset as Record<string, unknown>).name === "string" &&
+        (asset as Record<string, string>).name.trim().length > 0 &&
+        (asset as Record<string, string>).name.length <= 255 &&
+        !/[\/\\\u0000-\u001f\u007f]/.test((asset as Record<string, string>).name) &&
+        isSafeWebUrl((asset as Record<string, unknown>).url, false, true) &&
+        (!("size" in asset) ||
+          asset.size === null ||
+          (typeof asset.size === "number" &&
+            Number.isSafeInteger(asset.size) &&
+            asset.size >= 0)) &&
+        (!("contentType" in asset) ||
+          asset.contentType === null ||
+          (typeof asset.contentType === "string" &&
+            /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(asset.contentType)))
+      ));
+}
+
+function isValidCommitRecord(
+  table: keyof typeof commitRecordFields,
+  record: Record<string, unknown>,
+): boolean {
+  if (table === "contributors") {
+    return (!("id" in record) || isUuid(record.id)) &&
+      (!("name" in record) ||
+        (typeof record.name === "string" &&
+          record.name.trim().length > 0 &&
+          record.name.length <= 160 &&
+          !/[\u0000-\u001f\u007f]/.test(record.name))) &&
+      (!("url" in record) ||
+        record.url === null ||
+        isSafeWebUrl(record.url));
+  }
+
+  if ("id" in record && !isUuid(record.id)) return false;
+  if ("description" in record &&
+    record.description !== null &&
+    !isLocalizedTextInput(record.description, 150_000)) return false;
+  if ("media" in record &&
+    record.media !== null &&
+    (!isStringArray(record.media, 100, 2048) ||
+      !record.media.every((url) => isSafeWebUrl(url, true, true)))) return false;
+  if ("contributors" in record && !isContributorIds(record.contributors)) return false;
+
+  if (table === "projects") {
+    const allowedPlatforms = [
+      "web", "mobile application", "desktop application", "cli", "other",
+    ];
+    if ("name" in record &&
+      (typeof record.name !== "string" ||
+        !record.name.trim() ||
+        record.name.length > 160 ||
+        /[\u0000-\u001f\u007f]/.test(record.name))) return false;
+    if ("visibility" in record &&
+      record.visibility !== null &&
+      record.visibility !== "public" &&
+      record.visibility !== "private") return false;
+    if ("platform" in record &&
+      record.platform !== null &&
+      !((typeof record.platform === "string" &&
+          allowedPlatforms.includes(record.platform)) ||
+        (Array.isArray(record.platform) &&
+          record.platform.length <= allowedPlatforms.length &&
+          record.platform.every((item) =>
+            typeof item === "string" && allowedPlatforms.includes(item)
+          )))) return false;
+    if ("framework" in record &&
+      record.framework !== null &&
+      !isStringArray(record.framework, 50, 100)) return false;
+    if ("keyword" in record &&
+      record.keyword !== null &&
+      !isStringArray(record.keyword, 50, 100)) return false;
+    if ("primary_media" in record &&
+      record.primary_media !== null &&
+      !isSafeWebUrl(record.primary_media, true, true)) return false;
+    if ("url" in record && record.url !== null && !isSafeWebUrl(record.url)) return false;
+    if ("created_at" in record && !isTimestamp(record.created_at)) return false;
+    if ("completed_at" in record && !isTimestamp(record.completed_at, true)) return false;
+    if ("sort_order" in record &&
+      (typeof record.sort_order !== "number" ||
+        !Number.isSafeInteger(record.sort_order) ||
+        Math.abs(record.sort_order) > 1_000_000)) return false;
+    if ("footer_pin_order" in record &&
+      record.footer_pin_order !== null &&
+      (typeof record.footer_pin_order !== "number" ||
+        !Number.isInteger(record.footer_pin_order) ||
+        (record.footer_pin_order as number) < 1 ||
+        (record.footer_pin_order as number) > 5)) return false;
+    return true;
+  }
+
+  if ("project_id" in record && !isUuid(record.project_id)) return false;
+  if ("title" in record &&
+    (typeof record.title !== "string" ||
+      !record.title.trim() ||
+      record.title.length > 250 ||
+      /[\u0000-\u001f\u007f]/.test(record.title))) return false;
+  if ("version" in record &&
+    (typeof record.version !== "string" ||
+      !record.version.trim() ||
+      record.version.length > 80 ||
+      /[\u0000-\u001f\u007f/\\]/.test(record.version))) return false;
+  if ("release" in record &&
+    !["latest", "pre-release", "none"].includes(String(record.release))) return false;
+  if ("assets" in record && !isReleaseAssets(record.assets)) return false;
+  if ("released_at" in record && !isTimestamp(record.released_at)) return false;
+  return true;
+}
+
+export function isAllowedCommitChange(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const change = value as Record<string, unknown>;
   if (
-    !["projects", "project_changelogs", "contributors"].includes(String(change.table)) ||
+    !hasOnlyKeys(change, ["table", "operation", "record", "id"]) ||
+    typeof change.table !== "string" ||
+    !Object.hasOwn(commitRecordFields, change.table) ||
     !["insert", "update", "delete"].includes(String(change.operation))
   ) {
     return false;
   }
 
   if (change.operation === "delete") {
-    return typeof change.id === "string";
+    return typeof change.id === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(change.id) &&
+      change.record === undefined;
   }
-  return Boolean(change.record) && typeof change.record === "object" && !Array.isArray(change.record);
+  if (!change.record || typeof change.record !== "object" || Array.isArray(change.record)) {
+    return false;
+  }
+  const record = change.record as Record<string, unknown>;
+  const allowedFields = commitRecordFields[change.table as keyof typeof commitRecordFields];
+  if (
+    !hasOnlyKeys(record, allowedFields) ||
+    !isValidCommitRecord(change.table as keyof typeof commitRecordFields, record)
+  ) return false;
+  if (
+    change.operation === "update" &&
+    !isUuid(record.id)
+  ) {
+    return false;
+  }
+  return change.id === undefined;
 }
+
+function hasOnlyQueryParams(url: URL, allowed: readonly string[]): boolean {
+  const keys = [...new Set(url.searchParams.keys())];
+  return keys.every((key) =>
+    allowed.includes(key) && url.searchParams.getAll(key).length === 1
+  );
+}
+
+const adminRouteMethods: Record<string, readonly string[]> = {
+  "/login": ["POST"],
+  "/logout": ["POST"],
+  "/projects": ["GET"],
+  "/changelogs": ["GET"],
+  "/contributors": ["GET"],
+  "/media": ["GET"],
+  "/media/prepare": ["POST"],
+  "/media/upload-url": ["POST"],
+  "/media/cleanup": ["POST"],
+  "/media/delete": ["POST"],
+  "/commit": ["POST"],
+};
 
 export async function handleAdminRequest(
   request: AdminRequest,
@@ -421,8 +737,18 @@ export async function handleAdminRequest(
   const url = requestUrl(request);
   const action = url.pathname.replace(/\/+$/, "").slice("/api/admin".length) || "/";
   const method = request.method ?? "GET";
+  const allowedMethods = adminRouteMethods[action];
+  if (!allowedMethods) {
+    respond(response, 404, { error: "Admin API endpoint not found." });
+    return;
+  }
+  if (!allowedMethods.includes(method)) {
+    response.setHeader("Allow", allowedMethods.join(", "));
+    respond(response, 405, { error: "Method not allowed." });
+    return;
+  }
 
-  if (method === "POST" && !isSameOrigin(request, env)) {
+  if (method !== "GET" && !isSameOrigin(request, env)) {
     respond(response, 403, { error: "Request origin is not allowed." });
     return;
   }
@@ -437,17 +763,30 @@ export async function handleAdminRequest(
     const secret = sessionSecret(env);
     if (!password || !secret) {
       respond(response, 503, {
-        error: "Admin access is not configured. Set ADMIN_PASSWORD in the server environment.",
+        error: "Admin access is temporarily unavailable.",
       });
       return;
     }
 
     try {
+      if (!hasJsonContentType(request)) {
+        respond(response, 415, { error: "Content-Type must be application/json." });
+        return;
+      }
       const body = await readJsonBody(request);
       const suppliedPassword =
         body && typeof body === "object" && !Array.isArray(body)
           ? (body as Record<string, unknown>).password
           : null;
+      if (
+        !body ||
+        typeof body !== "object" ||
+        Array.isArray(body) ||
+        !hasOnlyKeys(body as Record<string, unknown>, ["password"])
+      ) {
+        respond(response, 400, { error: "Invalid login request." });
+        return;
+      }
       if (
         typeof suppliedPassword !== "string" ||
         suppliedPassword.length > 1024 ||
@@ -462,9 +801,12 @@ export async function handleAdminRequest(
       setSessionCookie(request, response, env);
       respond(response, 200, { authenticated: true });
     } catch (error) {
-      respond(response, 400, {
-        error: error instanceof Error ? error.message : "Invalid request body.",
-      });
+      if (error instanceof RequestBodyError) {
+        respond(response, error.status, { error: error.message });
+      } else {
+        logSafeError("Admin login request failed:", error);
+        respond(response, 500, { error: "Admin login failed." });
+      }
     }
     return;
   }
@@ -477,6 +819,33 @@ export async function handleAdminRequest(
 
   if (!hasValidSession(request, env)) {
     respond(response, 401, { error: "Admin authentication is required." });
+    return;
+  }
+
+  if (method === "POST" && !hasJsonContentType(request)) {
+    respond(response, 415, { error: "Content-Type must be application/json." });
+    return;
+  }
+
+  if (
+    (action === "/projects" ||
+      action === "/changelogs" ||
+      action === "/contributors" ||
+      action === "/commit") &&
+    !hasOnlyQueryParams(url, [])
+  ) {
+    respond(response, 400, { error: "Unexpected query parameters." });
+    return;
+  }
+  if (action === "/media" && !hasOnlyQueryParams(url, ["path", "offset"])) {
+    respond(response, 400, { error: "Invalid media query parameters." });
+    return;
+  }
+  if (
+    action.startsWith("/media/") &&
+    !hasOnlyQueryParams(url, [])
+  ) {
+    respond(response, 400, { error: "Unexpected query parameters." });
     return;
   }
 
@@ -505,11 +874,18 @@ export async function handleAdminRequest(
         respond(response, 400, { error: "Invalid media folder." });
         return;
       }
-      const parsedOffset = Number(url.searchParams.get("offset") ?? 0);
-      const offset =
-        Number.isSafeInteger(parsedOffset) && parsedOffset >= 0
-          ? parsedOffset
-          : 0;
+      const offsetText = url.searchParams.get("offset");
+      const parsedOffset = offsetText === null ? 0 : Number(offsetText);
+      if (
+        (offsetText !== null && !/^(0|[1-9]\d*)$/.test(offsetText)) ||
+        !Number.isSafeInteger(parsedOffset) ||
+        parsedOffset < 0 ||
+        parsedOffset > 100_000
+      ) {
+        respond(response, 400, { error: "Invalid media offset." });
+        return;
+      }
+      const offset = parsedOffset;
       const { data, error } = await supabase.storage
         .from(storageBucket)
         .list(prefix, {
@@ -542,10 +918,13 @@ export async function handleAdminRequest(
 
     if (method === "POST" && action === "/media/prepare") {
       const body = await readJsonBody(request);
+      if (!body || typeof body !== "object" || Array.isArray(body) ||
+        !hasOnlyKeys(body as Record<string, unknown>, ["name"])) {
+        respond(response, 400, { error: "Invalid media preparation request." });
+        return;
+      }
       const fileName =
-        body && typeof body === "object" && !Array.isArray(body)
-          ? getFileName((body as Record<string, unknown>).name)
-          : null;
+        getFileName((body as Record<string, unknown>).name);
       if (!fileName) {
         respond(response, 400, {
           error: "Choose an image or video file with a supported extension.",
@@ -566,10 +945,13 @@ export async function handleAdminRequest(
 
     if (method === "POST" && action === "/media/upload-url") {
       const body = await readJsonBody(request);
+      if (!body || typeof body !== "object" || Array.isArray(body) ||
+        !hasOnlyKeys(body as Record<string, unknown>, ["path"])) {
+        respond(response, 400, { error: "Invalid upload request." });
+        return;
+      }
       const objectPath =
-        body && typeof body === "object" && !Array.isArray(body)
-          ? (body as Record<string, unknown>).path
-          : null;
+        (body as Record<string, unknown>).path;
       if (!validateStoragePath(objectPath)) {
         respond(response, 400, { error: "Invalid pending media path." });
         return;
@@ -606,10 +988,13 @@ export async function handleAdminRequest(
 
     if (method === "POST" && action === "/media/cleanup") {
       const body = await readJsonBody(request);
+      if (!body || typeof body !== "object" || Array.isArray(body) ||
+        !hasOnlyKeys(body as Record<string, unknown>, ["paths"])) {
+        respond(response, 400, { error: "Invalid media cleanup request." });
+        return;
+      }
       const paths =
-        body && typeof body === "object" && !Array.isArray(body)
-          ? (body as Record<string, unknown>).paths
-          : null;
+        (body as Record<string, unknown>).paths;
       if (
         !Array.isArray(paths) ||
         paths.length > 1000 ||
@@ -630,10 +1015,13 @@ export async function handleAdminRequest(
 
     if (method === "POST" && action === "/media/delete") {
       const body = await readJsonBody(request);
+      if (!body || typeof body !== "object" || Array.isArray(body) ||
+        !hasOnlyKeys(body as Record<string, unknown>, ["paths"])) {
+        respond(response, 400, { error: "Invalid media deletion request." });
+        return;
+      }
       const paths =
-        body && typeof body === "object" && !Array.isArray(body)
-          ? (body as Record<string, unknown>).paths
-          : null;
+        (body as Record<string, unknown>).paths;
       if (
         !Array.isArray(paths) ||
         paths.length === 0 ||
@@ -649,12 +1037,20 @@ export async function handleAdminRequest(
         getAllRows(supabase, "projects"),
         getAllRows(supabase, "project_changelogs"),
       ]);
+      const { data: blogRows, error: blogRowsError } = await supabase
+        .from("blog_posts")
+        .select("cover_image,content");
+      if (blogRowsError) throw blogRowsError;
       const projectRows = projectRowsUnknown as Array<{
         primary_media?: unknown;
         media?: unknown;
         description?: unknown;
       }>;
-      const changelogRows = changelogRowsUnknown as Array<{ description?: unknown }>;
+      const changelogRows = changelogRowsUnknown as Array<{
+        description?: unknown;
+        media?: unknown;
+        assets?: unknown;
+      }>;
       const referencedPaths = new Set<string>();
       for (const project of projectRows) {
         collectStorageReferences(project.primary_media, pathSet, referencedPaths);
@@ -663,10 +1059,16 @@ export async function handleAdminRequest(
       }
       for (const changelog of changelogRows) {
         collectStorageReferences(changelog.description, pathSet, referencedPaths);
+        collectStorageReferences(changelog.media, pathSet, referencedPaths);
+        collectStorageReferences(changelog.assets, pathSet, referencedPaths);
+      }
+      for (const post of blogRows ?? []) {
+        collectStorageReferences(post.cover_image, pathSet, referencedPaths);
+        collectStorageReferences(post.content, pathSet, referencedPaths);
       }
       if (referencedPaths.size > 0) {
         respond(response, 409, {
-          error: `Media is still referenced by project data: ${[...referencedPaths].join(", ")}`,
+          error: "One or more media files are still referenced by project data.",
         });
         return;
       }
@@ -683,15 +1085,18 @@ export async function handleAdminRequest(
 
     if (method === "POST" && action === "/commit") {
       const body = await readJsonBody(request);
+      if (!body || typeof body !== "object" || Array.isArray(body) ||
+        !hasOnlyKeys(body as Record<string, unknown>, ["changes"])) {
+        respond(response, 400, { error: "Invalid commit request." });
+        return;
+      }
       const changes =
-        body && typeof body === "object" && !Array.isArray(body)
-          ? (body as Record<string, unknown>).changes
-          : null;
+        (body as Record<string, unknown>).changes;
       if (
         !Array.isArray(changes) ||
         changes.length === 0 ||
         changes.length > 500 ||
-        !changes.every(isCommitChange)
+        !changes.every(isAllowedCommitChange)
       ) {
         respond(response, 400, {
           error: "Commit must contain between 1 and 500 valid row changes.",
@@ -703,25 +1108,21 @@ export async function handleAdminRequest(
         p_changes: changes,
       });
       if (error) {
-        respond(response, 400, { error: `Database rejected the commit: ${error.message}` });
+        respond(response, 422, { error: "The commit data was rejected." });
         return;
       }
       respond(response, 200, data);
       return;
     }
 
-    if (method !== "GET" && method !== "POST") {
-      response.setHeader("Allow", "GET, POST");
-      respond(response, 405, { error: "Method not allowed." });
-      return;
-    }
-
-    respond(response, 404, { error: "Admin API endpoint not found." });
   } catch (error) {
-    console.error(
-      "Admin API request failed:",
-      error instanceof Error ? error.message : String(error),
-    );
-    respond(response, 500, { error: "Admin request failed. Check the server logs." });
+    logSafeError("Admin API request failed:", error);
+    if (error instanceof RequestBodyError) {
+      respond(response, error.status, { error: error.message });
+    } else if (error instanceof ServerConfigurationError) {
+      respond(response, 503, { error: "Admin service is temporarily unavailable." });
+    } else {
+      respond(response, 500, { error: "Admin request failed." });
+    }
   }
 }

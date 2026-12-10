@@ -5,6 +5,6 @@ export async function trackDatabaseActivity(
 ): Promise<void> {
   const { error } = await supabase.rpc("touch_database_activity");
   if (error) {
-    throw new Error(`Unable to record database activity: ${error.message}`);
+    throw new Error("Unable to record database activity.");
   }
 }

@@ -28,12 +28,16 @@ export default async function adminHandler(
   request: VercelRequest,
   response: VercelResponse,
 ): Promise<void> {
+  response.setHeader("Cache-Control", "no-store");
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("Referrer-Policy", "no-referrer");
+
   const actionValue = request.query.adminAction;
   const action = Array.isArray(actionValue)
     ? actionValue.join("/")
     : actionValue ?? "";
   if (!adminActions.has(action)) {
-    response.status(400).json({ error: "Invalid admin action." });
+    response.status(404).json({ error: "Admin API endpoint not found." });
     return;
   }
 

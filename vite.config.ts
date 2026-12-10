@@ -10,6 +10,7 @@ import {
 import { handleReleaseArchiveRequest } from "./src/server/archive-handler";
 import { handleProjectPreviewRequest } from "./src/server/project-preview";
 import { handleProjectsRequest } from "./api/projects";
+import { safeErrorLabel } from "./src/server/security";
 
 declare const process: {
   env: Record<string, string | undefined>;
@@ -105,9 +106,7 @@ function localProjectsApiPlugin(env: Record<string, string | undefined>): Plugin
           },
           env,
         ).catch((error: unknown) => {
-          server.config.logger.error(
-            error instanceof Error ? error.message : String(error),
-          );
+          server.config.logger.error(`Projects API request failed: ${safeErrorLabel(error)}`);
           if (!response.headersSent) {
             response.statusCode = 500;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -178,9 +177,7 @@ function localProjectPreviewPlugin(env: Record<string, string | undefined>): Plu
           },
           env,
         ).catch((error: unknown) => {
-          server.config.logger.error(
-            error instanceof Error ? error.message : String(error),
-          );
+          server.config.logger.error(`Project preview request failed: ${safeErrorLabel(error)}`);
           if (!response.headersSent) {
             response.statusCode = 500;
             response.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -234,9 +231,7 @@ function localReleaseArchivePlugin(env: Record<string, string | undefined>): Plu
           },
           env,
         ).catch((error: unknown) => {
-          server.config.logger.error(
-            error instanceof Error ? error.message : String(error),
-          );
+          server.config.logger.error(`Release archive request failed: ${safeErrorLabel(error)}`);
           if (!response.headersSent) {
             response.statusCode = 500;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -291,9 +286,7 @@ function localAdminApiPlugin(env: Record<string, string | undefined>): Plugin {
           ? handleBlogAdminRequest
           : handleAdminRequest;
         void handler(adminRequest, adminResponse, env).catch((error: unknown) => {
-          server.config.logger.error(
-            error instanceof Error ? error.message : String(error),
-          );
+          server.config.logger.error(`Admin request failed: ${safeErrorLabel(error)}`);
           if (!response.headersSent) {
             response.statusCode = 500;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -341,9 +334,7 @@ function localPublicBlogApiPlugin(env: Record<string, string | undefined>): Plug
           },
           env,
         ).catch((error: unknown) => {
-          server.config.logger.error(
-            error instanceof Error ? error.message : String(error),
-          );
+          server.config.logger.error(`Blog API request failed: ${safeErrorLabel(error)}`);
           if (!response.headersSent) {
             response.statusCode = 500;
             response.setHeader("Content-Type", "application/json; charset=utf-8");

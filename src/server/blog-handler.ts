@@ -1,13 +1,19 @@
 import {
-  createServiceRoleClient,
+  hasJsonContentType,
   hasValidSession,
   isSameOrigin,
   readJsonBody,
   type AdminRequest,
   type AdminResponse,
-  type Environment,
 } from "./admin-handler.js";
 import { trackDatabaseActivity } from "./database-activity.js";
+import {
+  createServiceRoleClient,
+  logSafeError,
+  RequestBodyError,
+  ServerConfigurationError,
+  type Environment,
+} from "./security.js";
 
 type LocalizedText = { en: string; zh: string };
 type BlogPostFields = {
@@ -21,6 +27,9 @@ type BlogPostFields = {
   featured: boolean;
   published_at: string | null;
 };
+type ServiceRoleClientFactory = (
+  env: Environment,
+) => ReturnType<typeof createServiceRoleClient>;
 
 const emptyLocalizedText: LocalizedText = { en: "", zh: "" };
 
@@ -34,8 +43,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isLocalizedText(value: unknown): value is LocalizedText {
   return isRecord(value) &&
+    Object.keys(value).every((key) => key === "en" || key === "zh") &&
     typeof value.en === "string" &&
-    typeof value.zh === "string";
+    typeof value.zh === "string" &&
+    value.en.length <= 150_000 &&
+    value.zh.length <= 150_000;
 }
 
 function cleanSlug(value: string): string {
@@ -47,14 +59,25 @@ function cleanSlug(value: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+export function isValidBlogSlug(value: string): boolean {
+  return value.length <= 120 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
+}
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
 function sanitizeTags(value: unknown): string[] | null {
-  if (!Array.isArray(value)) return null;
-  return [...new Set(
-    value
-      .filter((tag): tag is string => typeof tag === "string")
-      .map((tag) => tag.trim())
-      .filter(Boolean),
-  )];
+  if (
+    !Array.isArray(value) ||
+    value.length > 30 ||
+    !value.every((tag) =>
+      typeof tag === "string" &&
+      tag.trim().length <= 50 &&
+      !/[\u0000-\u001f\u007f]/.test(tag)
+    )
+  ) return null;
+  return [...new Set(value.map((tag: string) => tag.trim()).filter(Boolean))];
 }
 
 function parsePublishedAt(value: unknown): string | null | undefined {
@@ -64,22 +87,82 @@ function parsePublishedAt(value: unknown): string | null | undefined {
   return Number.isNaN(timestamp) ? undefined : new Date(timestamp).toISOString();
 }
 
-function getInputError(input: Record<string, unknown>): string | null {
+export function getBlogInputError(input: Record<string, unknown>): string | null {
+  const allowedFields = [
+    "slug", "title", "excerpt", "content", "tags", "cover_image",
+    "status", "featured", "published_at",
+  ];
+  const unexpected = Object.keys(input).find((key) => !allowedFields.includes(key));
+  if (unexpected) return "Unexpected fields are not allowed.";
+
   for (const key of ["title", "excerpt", "content"] as const) {
     if (key in input && !isLocalizedText(input[key])) {
       return `"${key}" must contain English and Chinese strings.`;
     }
   }
-  if ("slug" in input && typeof input.slug !== "string") {
-    return '"slug" must be a string.';
+  if ("title" in input) {
+    const title = input.title as LocalizedText;
+    if (title.en.length > 500 || title.zh.length > 500) {
+      return '"title" must not exceed 500 characters per language.';
+    }
+  }
+  if ("excerpt" in input) {
+    const excerpt = input.excerpt as LocalizedText;
+    if (excerpt.en.length > 5000 || excerpt.zh.length > 5000) {
+      return '"excerpt" must not exceed 5000 characters per language.';
+    }
+  }
+  if ("slug" in input && (
+    typeof input.slug !== "string" ||
+    input.slug.length > 120 ||
+    (input.slug.trim() !== "" && !isValidBlogSlug(input.slug))
+  )) {
+    return '"slug" must be a URL-safe lowercase slug.';
   }
   if ("tags" in input && sanitizeTags(input.tags) === null) {
     return '"tags" must be an array.';
   }
   if ("cover_image" in input &&
     input.cover_image !== null &&
-    typeof input.cover_image !== "string") {
-    return '"cover_image" must be a string or null.';
+    input.cover_image !== "" &&
+    (typeof input.cover_image !== "string" ||
+      input.cover_image.length > 2048 ||
+      /[\u0000-\u001f\u007f\\]/.test(input.cover_image))) {
+    return '"cover_image" must be a safe URL/path or null.';
+  }
+  if (typeof input.cover_image === "string") {
+    const coverImage = input.cover_image;
+    if (coverImage === "") return null;
+    if (coverImage.startsWith("/")) {
+      const path = coverImage.split(/[?#]/, 1)[0]!;
+      let unsafeSegment = false;
+      for (const segment of path.split("/")) {
+        try {
+          const decoded = decodeURIComponent(segment);
+          if (
+            decoded === "." ||
+            decoded === ".." ||
+            decoded.includes("/") ||
+            decoded.includes("\\") ||
+            /[\u0000-\u001f\u007f]/.test(decoded)
+          ) unsafeSegment = true;
+        } catch {
+          unsafeSegment = true;
+        }
+      }
+      if (path.startsWith("//") || unsafeSegment) {
+        return '"cover_image" must be a safe URL/path or null.';
+      }
+    } else {
+      try {
+        const url = new URL(coverImage);
+        if (url.protocol !== "https:" || url.username || url.password) {
+          return '"cover_image" must be an HTTPS URL or local path.';
+        }
+      } catch {
+        return '"cover_image" must be an HTTPS URL or local path.';
+      }
+    }
   }
   if ("status" in input && input.status !== "draft" && input.status !== "published") {
     return '"status" must be "draft" or "published".';
@@ -95,10 +178,12 @@ function getInputError(input: Record<string, unknown>): string | null {
 
 function createPostFields(input: Record<string, unknown>): BlogPostFields | string {
   const title = (input.title as LocalizedText | undefined) ?? emptyLocalizedText;
-  const requestedSlug = input.slug === undefined
-    ? cleanSlug(title.en)
-    : cleanSlug(input.slug as string);
-  if (!requestedSlug) return 'A URL-safe slug or non-empty English title is required.';
+  const requestedSlug = typeof input.slug === "string" && input.slug.trim() !== ""
+    ? input.slug.trim()
+    : cleanSlug(title.en);
+  if (!isValidBlogSlug(requestedSlug)) {
+    return "A valid URL-safe slug or non-empty English title is required.";
+  }
 
   const publishedAt = input.published_at === undefined
     ? null
@@ -111,7 +196,9 @@ function createPostFields(input: Record<string, unknown>): BlogPostFields | stri
     excerpt: (input.excerpt as LocalizedText | undefined) ?? emptyLocalizedText,
     content: (input.content as LocalizedText | undefined) ?? emptyLocalizedText,
     tags: input.tags === undefined ? [] : sanitizeTags(input.tags)!,
-    cover_image: (input.cover_image as string | null | undefined) ?? null,
+    cover_image: !input.cover_image
+      ? null
+      : input.cover_image as string | null,
     status,
     featured: (input.featured as boolean | undefined) ?? false,
     published_at: status === "published" && publishedAt === null
@@ -126,15 +213,19 @@ function updatePostFields(
 ): Partial<BlogPostFields> | string {
   const fields: Partial<BlogPostFields> = {};
   if ("slug" in input) {
-    const slug = cleanSlug(input.slug as string);
-    if (!slug) return 'A non-empty URL-safe slug is required.';
+    const slug = input.slug as string;
+    if (!isValidBlogSlug(slug)) return "A valid URL-safe slug is required.";
     fields.slug = slug;
   }
   for (const key of ["title", "excerpt", "content"] as const) {
     if (key in input) fields[key] = input[key] as LocalizedText;
   }
   if ("tags" in input) fields.tags = sanitizeTags(input.tags)!;
-  if ("cover_image" in input) fields.cover_image = input.cover_image as string | null;
+  if ("cover_image" in input) {
+    fields.cover_image = input.cover_image
+      ? input.cover_image as string
+      : null;
+  }
   if ("status" in input) fields.status = input.status as BlogPostFields["status"];
   if ("featured" in input) fields.featured = input.featured as boolean;
   if ("published_at" in input) {
@@ -159,6 +250,7 @@ export async function handleBlogAdminRequest(
   request: AdminRequest,
   response: AdminResponse,
   env: Environment = process.env,
+  clientFactory: ServiceRoleClientFactory = createServiceRoleClient,
 ): Promise<void> {
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -167,6 +259,11 @@ export async function handleBlogAdminRequest(
 
   const method = request.method ?? "GET";
   const mutating = method === "POST" || method === "PUT" || method === "DELETE";
+  if (!["GET", "POST", "PUT", "DELETE"].includes(method)) {
+    response.setHeader("Allow", "GET, POST, PUT, DELETE");
+    respond(response, 405, { error: "Method not allowed." });
+    return;
+  }
   if (mutating && !isSameOrigin(request, env)) {
     respond(response, 403, { error: "Request origin is not allowed." });
     return;
@@ -176,13 +273,30 @@ export async function handleBlogAdminRequest(
     return;
   }
 
+  const url = new URL(request.url ?? "/api/admin/blog", "http://localhost");
+  const allowedQuery = method === "PUT" || method === "DELETE" ? ["id"] : [];
+  const queryKeys = [...new Set(url.searchParams.keys())];
+  if (
+    !queryKeys.every((key) =>
+      allowedQuery.includes(key) && url.searchParams.getAll(key).length === 1
+    )
+  ) {
+    respond(response, 400, { error: "Invalid blog query parameters." });
+    return;
+  }
+  if ((method === "POST" || method === "PUT") && !hasJsonContentType(request)) {
+    respond(response, 415, { error: "Content-Type must be application/json." });
+    return;
+  }
+  const id = url.searchParams.get("id");
+  if ((method === "PUT" || method === "DELETE") && (!id || !isUuid(id))) {
+    respond(response, 400, { error: "A valid blog post id is required." });
+    return;
+  }
+
   try {
-    const supabase = createServiceRoleClient(env);
+    const supabase = clientFactory(env);
     await trackDatabaseActivity(supabase);
-    const url = new URL(
-      request.url ?? "/api/admin/blog",
-      `http://${request.headers.host ?? "localhost"}`,
-    );
 
     if (method === "GET") {
       const { data, error } = await supabase
@@ -200,14 +314,14 @@ export async function handleBlogAdminRequest(
         respond(response, 400, { error: "A blog post object is required." });
         return;
       }
-      const inputError = getInputError(body);
+      const inputError = getBlogInputError(body);
       if (inputError) {
-        respond(response, 400, { error: inputError });
+        respond(response, 422, { error: inputError });
         return;
       }
       const fields = createPostFields(body);
       if (typeof fields === "string") {
-        respond(response, 400, { error: fields });
+        respond(response, 422, { error: fields });
         return;
       }
       const { data, error } = await supabase
@@ -216,8 +330,11 @@ export async function handleBlogAdminRequest(
         .select("*")
         .single();
       if (error) {
-        respond(response, 400, { error: `Unable to create blog post: ${error.message}` });
-        return;
+        if (error.code === "23505") {
+          respond(response, 409, { error: "A blog post with that slug already exists." });
+          return;
+        }
+        throw error;
       }
       respond(response, 201, data);
       return;
@@ -229,15 +346,13 @@ export async function handleBlogAdminRequest(
         respond(response, 400, { error: "A blog post object is required." });
         return;
       }
-      const inputError = getInputError(body);
+      const inputError = getBlogInputError(body);
       if (inputError) {
-        respond(response, 400, { error: inputError });
+        respond(response, 422, { error: inputError });
         return;
       }
-      const id = url.searchParams.get("id") ??
-        (typeof body.id === "string" ? body.id : null);
-      if (!id) {
-        respond(response, 400, { error: "A blog post id is required." });
+      if (Object.keys(body).length === 0) {
+        respond(response, 422, { error: "At least one blog post field is required." });
         return;
       }
       const { data: current, error: currentError } = await supabase
@@ -252,7 +367,7 @@ export async function handleBlogAdminRequest(
       }
       const fields = updatePostFields(body, current);
       if (typeof fields === "string") {
-        respond(response, 400, { error: fields });
+        respond(response, 422, { error: fields });
         return;
       }
       const { data, error } = await supabase
@@ -262,19 +377,17 @@ export async function handleBlogAdminRequest(
         .select("*")
         .single();
       if (error) {
-        respond(response, 400, { error: `Unable to update blog post: ${error.message}` });
-        return;
+        if (error.code === "23505") {
+          respond(response, 409, { error: "A blog post with that slug already exists." });
+          return;
+        }
+        throw error;
       }
       respond(response, 200, data);
       return;
     }
 
     if (method === "DELETE") {
-      const id = url.searchParams.get("id");
-      if (!id) {
-        respond(response, 400, { error: "A blog post id is required." });
-        return;
-      }
       const { data, error } = await supabase
         .from("blog_posts")
         .delete()
@@ -290,14 +403,15 @@ export async function handleBlogAdminRequest(
       return;
     }
 
-    response.setHeader("Allow", "GET, POST, PUT, DELETE");
-    respond(response, 405, { error: "Method not allowed." });
   } catch (error) {
-    console.error(
-      "Admin blog API request failed:",
-      error instanceof Error ? error.message : String(error),
-    );
-    respond(response, 500, { error: "Admin blog request failed. Check the server logs." });
+    logSafeError("Admin blog API request failed:", error);
+    if (error instanceof RequestBodyError) {
+      respond(response, error.status, { error: error.message });
+    } else if (error instanceof ServerConfigurationError) {
+      respond(response, 503, { error: "Admin blog service is temporarily unavailable." });
+    } else {
+      respond(response, 500, { error: "Admin blog request failed." });
+    }
   }
 }
 
@@ -317,10 +431,12 @@ export async function handlePublicBlogRequest(
   request: PublicBlogRequest,
   response: PublicBlogResponse,
   env: Environment = process.env,
+  clientFactory: ServiceRoleClientFactory = createServiceRoleClient,
 ): Promise<void> {
   response.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=60");
   response.setHeader("Content-Type", "application/json; charset=utf-8");
   response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("Referrer-Policy", "no-referrer");
 
   if (request.method !== "GET") {
     response.setHeader("Allow", "GET");
@@ -328,18 +444,31 @@ export async function handlePublicBlogRequest(
     return;
   }
 
+  const url = new URL(request.url ?? "/api/blog", "http://localhost");
+  const keys = [...new Set(url.searchParams.keys())];
+  if (
+    !keys.every((key) =>
+      key === "slug" && url.searchParams.getAll(key).length === 1
+    )
+  ) {
+    response.setHeader("Cache-Control", "no-store");
+    respond(response, 400, { error: "Invalid blog query parameters." });
+    return;
+  }
+  const slug = url.searchParams.get("slug");
+  if (slug !== null && !isValidBlogSlug(slug)) {
+    response.setHeader("Cache-Control", "no-store");
+    respond(response, 400, { error: "Invalid blog slug." });
+    return;
+  }
+
   try {
-    const supabase = createServiceRoleClient(env);
+    const supabase = clientFactory(env);
     await trackDatabaseActivity(supabase);
-    const url = new URL(
-      request.url ?? "/api/blog",
-      `https://${request.headers.host ?? "localhost"}`,
-    );
-    const slug = url.searchParams.get("slug");
     if (slug !== null) {
       const { data, error } = await supabase
         .from("blog_posts")
-        .select("*")
+        .select("id,slug,title,excerpt,content,tags,cover_image,featured,published_at,created_at")
         .eq("slug", slug)
         .eq("status", "published")
         .maybeSingle();
@@ -354,18 +483,16 @@ export async function handlePublicBlogRequest(
 
     const { data, error } = await supabase
       .from("blog_posts")
-      .select("*")
+      .select("id,slug,title,excerpt,content,tags,cover_image,featured,published_at,created_at")
       .eq("status", "published")
       .order("published_at", { ascending: false })
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false })
+      .limit(200);
     if (error) throw error;
     respond(response, 200, data ?? []);
   } catch (error) {
-    console.error(
-      "Public blog API request failed:",
-      error instanceof Error ? error.message : String(error),
-    );
+    logSafeError("Public blog API request failed:", error);
     response.setHeader("Cache-Control", "no-store");
-    respond(response, 500, { error: "Blog posts are temporarily unavailable." });
+    respond(response, 503, { error: "Blog posts are temporarily unavailable." });
   }
 }

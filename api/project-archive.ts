@@ -10,6 +10,17 @@ export default async function projectArchiveHandler(
   request: VercelRequest,
   response: VercelResponse,
 ): Promise<void> {
+  response.setHeader("Cache-Control", "no-store");
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("Referrer-Policy", "no-referrer");
+
+  if (Object.keys(request.query).some((key) =>
+    !["type", "project", "file", "version"].includes(key)
+  )) {
+    response.status(400).json({ error: "Invalid project archive request." });
+    return;
+  }
+
   const type = queryValue(request.query.type);
   const project = queryValue(request.query.project);
   const file = queryValue(request.query.file);
@@ -19,7 +30,15 @@ export default async function projectArchiveHandler(
     (type !== "media" && type !== "release") ||
     !project ||
     !file ||
-    (type === "release" && !version)
+    project.length > 180 ||
+    file.length > 255 ||
+    /[\u0000-\u001f\u007f/\\]/.test(project) ||
+    /[\u0000-\u001f\u007f/\\]/.test(file) ||
+    (type === "release" &&
+      (!version ||
+        version.length > 120 ||
+        /[\u0000-\u001f\u007f/\\]/.test(version))) ||
+    (type === "media" && version !== null)
   ) {
     response.status(400).json({ error: "Invalid project archive request." });
     return;

@@ -1,8 +1,11 @@
-import { createClient } from "@supabase/supabase-js";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import type { Project } from "../src/types/projects.js";
 import { attachContributorAssignments } from "../src/server/contributor-data.js";
 import { trackDatabaseActivity } from "../src/server/database-activity.js";
+import {
+  createServiceRoleClient,
+  logSafeError,
+} from "../src/server/security.js";
 import { projectSlug } from "../src/utils/projectSlug.js";
 
 interface ApiRequest {
@@ -17,16 +20,34 @@ interface ApiResponse {
   json(body: unknown): ApiResponse;
 }
 type Environment = Record<string, string | undefined>;
+type ServiceRoleClientFactory = (
+  env: Environment,
+) => ReturnType<typeof createServiceRoleClient>;
 
 const cacheControl = "s-maxage=30, stale-while-revalidate=60";
+const publicProjectColumns =
+  "id,name,visibility,platform,description,framework,keyword,primary_media,media,url,created_at,completed_at,sort_order,footer_pin_order";
+const publicChangelogColumns =
+  "id,project_id,title,version,release,description,media,assets,released_at";
+
+function validQuery(url: URL): boolean {
+  const keys = [...new Set(url.searchParams.keys())];
+  return keys.every((key) =>
+    (key === "name" || key === "footer") &&
+    url.searchParams.getAll(key).length === 1
+  );
+}
 
 export async function handleProjectsRequest(
   request: ApiRequest,
   response: ApiResponse,
   env: Environment = process.env,
+  clientFactory: ServiceRoleClientFactory = createServiceRoleClient,
 ): Promise<void> {
   response.setHeader("Cache-Control", cacheControl);
   response.setHeader("Content-Type", "application/json; charset=utf-8");
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("Referrer-Policy", "no-referrer");
 
   if (request.method !== "GET") {
     response.setHeader("Allow", "GET");
@@ -34,43 +55,56 @@ export async function handleProjectsRequest(
     return;
   }
 
-  const supabaseUrl = env.SUPABASE_URL;
-  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !serviceRoleKey) {
-    console.error("Projects API requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.");
-    response.status(500).json({ error: "Projects are temporarily unavailable." });
+  let requestUrl: URL;
+  try {
+    requestUrl = new URL(request.url ?? "/api/projects", "http://localhost");
+  } catch {
+    response.setHeader("Cache-Control", "no-store");
+    response.status(400).json({ error: "Invalid projects query." });
+    return;
+  }
+  const footer = requestUrl.searchParams.get("footer");
+  const name = requestUrl.searchParams.get("name");
+  if (
+    !validQuery(requestUrl) ||
+    (footer !== null && footer !== "pinned") ||
+    (footer !== null && name !== null) ||
+    (name !== null &&
+      (!name.trim() ||
+        name.length > 160 ||
+        name.includes("/") ||
+        name.includes("\\") ||
+        /[\u0000-\u001f\u007f]/.test(name)))
+  ) {
+    response.setHeader("Cache-Control", "no-store");
+    response.status(400).json({ error: "Invalid projects query." });
     return;
   }
 
   try {
-    const supabase = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
+    const supabase = clientFactory(env);
     await trackDatabaseActivity(supabase);
-    const requestUrl = new URL(
-      request.url ?? "/api/projects",
-      `https://${request.headers.host ?? "localhost"}`,
-    );
-    if (requestUrl.searchParams.get("footer") === "pinned") {
+    if (footer === "pinned") {
       response.setHeader("Cache-Control", "no-store");
       const { data: pinnedProjects, error: pinnedProjectsError } = await supabase
         .from("projects")
         .select("id, name, footer_pin_order")
         .in("visibility", ["public", "private"])
         .not("footer_pin_order", "is", null)
-        .order("footer_pin_order", { ascending: true });
+        .order("footer_pin_order", { ascending: true })
+        .limit(5);
 
       if (pinnedProjectsError) throw pinnedProjectsError;
       response.status(200).json(pinnedProjects ?? []);
       return;
     }
 
-    const name = requestUrl.searchParams.get("name");
-
     if (name !== null) {
       const { data: projects, error: projectError } = await supabase
         .from("projects")
-        .select("*");
+        .select(publicProjectColumns)
+        .eq("visibility", "public")
+        .limit(500);
 
       if (projectError) throw projectError;
       const requestedName = name.trim();
@@ -87,7 +121,7 @@ export async function handleProjectsRequest(
 
       const { data: changelogs, error: changelogError } = await supabase
         .from("project_changelogs")
-        .select("*")
+        .select(publicChangelogColumns)
         .eq("project_id", project.id)
         .order("released_at", { ascending: false });
 
@@ -111,9 +145,11 @@ export async function handleProjectsRequest(
 
     const { data: projects, error: projectsError } = await supabase
       .from("projects")
-      .select("*")
+      .select(publicProjectColumns)
+      .eq("visibility", "public")
       .order("sort_order", { ascending: true })
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false })
+      .limit(500);
 
     if (projectsError) throw projectsError;
     const projectRows = projects ?? [];
@@ -125,7 +161,7 @@ export async function handleProjectsRequest(
     const projectIds = projectRows.map((project) => project.id);
     const { data: changelogs, error: changelogError } = await supabase
       .from("project_changelogs")
-      .select("*")
+      .select(publicChangelogColumns)
       .in("project_id", projectIds)
       .order("released_at", { ascending: false });
 
@@ -155,8 +191,9 @@ export async function handleProjectsRequest(
       })) satisfies Project[],
     );
   } catch (error) {
-    console.error("Projects API request failed:", error);
-    response.status(500).json({ error: "Projects are temporarily unavailable." });
+    logSafeError("Projects API request failed:", error);
+    response.setHeader("Cache-Control", "no-store");
+    response.status(503).json({ error: "Projects are temporarily unavailable." });
   }
 }
 

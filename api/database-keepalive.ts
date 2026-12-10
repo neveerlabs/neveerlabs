@@ -1,12 +1,17 @@
-import { createClient } from "@supabase/supabase-js";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { timingSafeEqual } from "node:crypto";
+import {
+  createServiceRoleClient,
+  logSafeError,
+} from "../src/server/security.js";
 
 type Environment = Record<string, string | undefined>;
 
 function isAuthorized(request: VercelRequest, secret: string): boolean {
   const authorization = request.headers.authorization;
-  const value = Array.isArray(authorization) ? authorization[0] : authorization;
+  const value = Array.isArray(authorization)
+    ? authorization.length === 1 ? authorization[0] : undefined
+    : authorization;
   if (typeof value !== "string") return false;
 
   const supplied = Buffer.from(value);
@@ -20,6 +25,8 @@ export async function handleDatabaseKeepalive(
   env: Environment = process.env,
 ): Promise<void> {
   response.setHeader("Cache-Control", "no-store");
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("Referrer-Policy", "no-referrer");
 
   if (request.method !== "GET") {
     response.setHeader("Allow", "GET");
@@ -27,12 +34,9 @@ export async function handleDatabaseKeepalive(
     return;
   }
 
-  const secret = env.CRON_SECRET;
-  const supabaseUrl = env.SUPABASE_URL;
-  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!secret || !supabaseUrl || !serviceRoleKey) {
-    console.error("Database keepalive requires CRON_SECRET and Supabase server credentials.");
-    response.status(500).json({ error: "Database keepalive is not configured." });
+  const secret = env.CRON_SECRET?.trim();
+  if (!secret || secret.length < 32) {
+    response.status(503).json({ error: "Database keepalive is temporarily unavailable." });
     return;
   }
 
@@ -42,9 +46,7 @@ export async function handleDatabaseKeepalive(
   }
 
   try {
-    const supabase = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
+    const supabase = createServiceRoleClient(env);
     const { data, error } = await supabase.rpc("run_database_keepalive");
     if (error) throw error;
     if (!Array.isArray(data) || !data[0]) {
@@ -53,11 +55,8 @@ export async function handleDatabaseKeepalive(
 
     response.status(200).json(data[0]);
   } catch (error) {
-    console.error(
-      "Database keepalive failed:",
-      error instanceof Error ? error.message : String(error),
-    );
-    response.status(500).json({ error: "Database keepalive failed." });
+    logSafeError("Database keepalive failed:", error);
+    response.status(503).json({ error: "Database keepalive is temporarily unavailable." });
   }
 }
 

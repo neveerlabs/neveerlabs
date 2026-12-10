@@ -182,6 +182,45 @@ function printJson(value) {
   console.log(JSON.stringify(value, null, 2));
 }
 
+function createSupabaseClient() {
+  const rawUrl = process.env.SUPABASE_URL?.trim();
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (
+    !rawUrl ||
+    !serviceRoleKey ||
+    serviceRoleKey.length > 4096 ||
+    /\s/.test(serviceRoleKey)
+  ) {
+    throw new Error("Set valid Supabase server credentials in the environment.");
+  }
+
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error("SUPABASE_URL must be a valid HTTPS URL.");
+  }
+
+  const localHttpAllowed =
+    process.env.NODE_ENV !== "production" &&
+    url.protocol === "http:" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (
+    (url.protocol !== "https:" && !localHttpAllowed) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    (url.pathname !== "/" && url.pathname !== "")
+  ) {
+    throw new Error("SUPABASE_URL must be a valid HTTPS URL.");
+  }
+
+  return createClient(url.origin, serviceRoleKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+}
+
 async function confirmDelete(resource, id, options) {
   if (options.yes === true) return true;
   if (!stdin.isTTY || !stdout.isTTY) {
@@ -268,14 +307,7 @@ async function main() {
   if (!table) throw new Error(`Unknown resource "${resource}".\n\n${usage}`);
 
   if (table === "blog_posts" && action === "seed-samples") {
-    const url = process.env.SUPABASE_URL;
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    if (!url || !serviceRoleKey) {
-      throw new Error("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY before running the CLI.");
-    }
-    const supabase = createClient(url, serviceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
+    const supabase = createSupabaseClient();
     await seedBlogSamples(supabase);
     return;
   }
@@ -284,14 +316,7 @@ async function main() {
     throw new Error(`Unknown action "${action}".\n\n${usage}`);
   }
 
-  const url = process.env.SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceRoleKey) {
-    throw new Error("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY before running the CLI.");
-  }
-  const supabase = createClient(url, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
+  const supabase = createSupabaseClient();
 
   if (action === "list") {
     const limit = options.limit === undefined ? 100 : Number(options.limit);
@@ -379,6 +404,27 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
+  if (error && typeof error === "object" && "code" in error &&
+    typeof error.code === "string" && /^[A-Za-z0-9_-]{1,24}$/.test(error.code)) {
+    console.error(`Supabase request failed (${error.code}).`);
+    process.exitCode = 1;
+    return;
+  }
+
+  let message = error instanceof Error ? error.message : "Admin CLI failed.";
+  for (const name of [
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "ADMIN_PASSWORD",
+    "ADMIN_SESSION_SECRET",
+    "CRON_SECRET",
+    "SUPABASE_URL",
+  ]) {
+    const secret = process.env[name];
+    if (secret) message = message.replaceAll(secret, "[redacted]");
+  }
+  message = message
+    .replace(/Bearer\s+[^\s]+/gi, "Bearer [redacted]")
+    .replace(/([?&](?:apikey|token|secret|key)=)[^&\s]*/gi, "$1[redacted]");
+  console.error(message);
   process.exitCode = 1;
 });

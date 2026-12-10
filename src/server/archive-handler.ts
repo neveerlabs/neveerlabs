@@ -1,5 +1,11 @@
-import { createClient } from "@supabase/supabase-js";
+import { isIP } from "node:net";
+import { extname } from "node:path";
 import { projectSlug } from "../utils/projectSlug.js";
+import {
+  createServiceRoleClient,
+  logSafeError,
+  type Environment,
+} from "./security.js";
 
 interface ArchiveRequest {
   method?: string;
@@ -14,15 +20,83 @@ interface ArchiveResponse {
   json(body: unknown): ArchiveResponse;
 }
 
-type Environment = Record<string, string | undefined>;
-
 function header(request: ArchiveRequest, name: string): string {
   const value = request.headers[name.toLowerCase()];
-  return Array.isArray(value) ? value[0] ?? "" : value ?? "";
+  if (Array.isArray(value)) return value.length === 1 ? value[0] ?? "" : "";
+  return value ?? "";
 }
 
 function safeFilename(value: string): string {
-  return value.replace(/[\r\n"]/g, "").slice(0, 255) || "release-asset";
+  const safe = value.normalize("NFKC").replace(/[^A-Za-z0-9._-]/g, "_");
+  return safe.slice(0, 180) || "release-asset";
+}
+
+function isPublicIpv4(hostname: string): boolean {
+  const parts = hostname.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return false;
+  }
+  const [first, second] = parts;
+  return first !== 0 &&
+    first !== 10 &&
+    first !== 127 &&
+    !(first === 169 && second === 254) &&
+    !(first === 172 && second >= 16 && second <= 31) &&
+    !(first === 192 && second === 168) &&
+    first < 224;
+}
+
+function isPublicIpv6(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return normalized !== "::" &&
+    normalized !== "::1" &&
+    !normalized.startsWith("fc") &&
+    !normalized.startsWith("fd") &&
+    !/^fe[89ab]/.test(normalized) &&
+    !normalized.startsWith("::ffff:");
+}
+
+function safeRemoteUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 4096) return false;
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.hash ||
+      /[\u0000-\u0020\u007f]/.test(value)
+    ) return false;
+    const hostname = url.hostname.toLowerCase();
+    if (
+      hostname === "localhost" ||
+      hostname.endsWith(".localhost") ||
+      hostname.endsWith(".local") ||
+      hostname.endsWith(".internal")
+    ) return false;
+    const ipVersion = isIP(hostname);
+    if (ipVersion === 4) return isPublicIpv4(hostname);
+    if (ipVersion === 6) return isPublicIpv6(hostname);
+    return hostname.includes(".") && !hostname.endsWith(".");
+  } catch {
+    return false;
+  }
+}
+
+function mediaContentType(fileName: string): string | null {
+  const contentTypes: Record<string, string> = {
+    ".avif": "image/avif",
+    ".gif": "image/gif",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".m4v": "video/x-m4v",
+    ".mov": "video/quicktime",
+    ".mp4": "video/mp4",
+    ".png": "image/png",
+    ".webm": "video/webm",
+    ".webp": "image/webp",
+  };
+  return contentTypes[extname(fileName).toLowerCase()] ?? null;
 }
 
 export async function handleReleaseArchiveRequest(
@@ -30,6 +104,9 @@ export async function handleReleaseArchiveRequest(
   response: ArchiveResponse,
   env: Environment = process.env,
 ): Promise<void> {
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("Referrer-Policy", "no-referrer");
+
   if (request.method !== "GET" && request.method !== "HEAD") {
     response.setHeader("Allow", "GET, HEAD").status(405).json({ error: "Method not allowed." });
     return;
@@ -104,18 +181,22 @@ export async function handleReleaseArchiveRequest(
     try {
       const projectSlugValue = decodeURIComponent(projectSegment);
       const fileName = decodeURIComponent(fileSegment);
-      const supabaseUrl = env.SUPABASE_URL;
-      const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
-      if (!supabaseUrl || !serviceRoleKey) {
-        response.status(500).json({ error: "Project media is temporarily unavailable." });
+      const contentType = mediaContentType(fileName);
+      if (
+        !/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(projectSlugValue) ||
+        !fileName ||
+        /[\/\\\u0000-\u001f\u007f]/.test(fileName) ||
+        !contentType
+      ) {
+        response.status(400).json({ error: "Invalid project media path." });
         return;
       }
-      const supabase = createClient(supabaseUrl, serviceRoleKey, {
-        auth: { autoRefreshToken: false, persistSession: false },
-      });
+      const supabase = createServiceRoleClient(env);
       const { data: projects, error: projectError } = await supabase
         .from("projects")
-        .select("id,name,primary_media,media");
+        .select("id,name,primary_media,media")
+        .eq("visibility", "public")
+        .limit(500);
       if (projectError) throw projectError;
       const project = (projects ?? []).find(
         (candidate) => projectSlug(candidate.name).toLowerCase() === projectSlugValue.toLowerCase(),
@@ -139,15 +220,20 @@ export async function handleReleaseArchiveRequest(
         response.status(404).json({ error: "Project media not found." });
         return;
       }
+      if (!safeRemoteUrl(mediaUrl)) {
+        response.status(404).json({ error: "Project media not found." });
+        return;
+      }
       const downloaded = await fetch(mediaUrl, {
         headers: header(request, "range") ? { Range: header(request, "range") } : undefined,
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
       });
       if (!downloaded.ok && downloaded.status !== 206) {
         response.status(downloaded.status).json({ error: "Project media could not be loaded." });
         return;
       }
       const bytes = new Uint8Array(await downloaded.arrayBuffer());
-      const contentType = downloaded.headers.get("content-type") || "application/octet-stream";
       response.setHeader("Content-Type", contentType);
       response.setHeader("Content-Disposition", `inline; filename="${safeFilename(fileName)}"`);
       response.setHeader("Cache-Control", "public, max-age=300");
@@ -162,8 +248,9 @@ export async function handleReleaseArchiveRequest(
       } else {
         response.status(200).end(bytes);
       }
-    } catch {
-      response.status(400).json({ error: "Invalid project media path." });
+    } catch (error) {
+      logSafeError("Project media archive request failed:", error);
+      response.status(503).json({ error: "Project media is temporarily unavailable." });
     }
     return;
   }
@@ -191,18 +278,22 @@ export async function handleReleaseArchiveRequest(
       const projectSlugValue = decodeURIComponent(projectSegment);
       const version = decodeURIComponent(versionSegment);
       const fileName = decodeURIComponent(fileSegment);
-      const supabaseUrl = env.SUPABASE_URL;
-      const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
-      if (!supabaseUrl || !serviceRoleKey) {
-        response.status(500).json({ error: "Release asset is temporarily unavailable." });
+      if (
+        !/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(projectSlugValue) ||
+        !version ||
+        /[\/\\\u0000-\u001f\u007f]/.test(version) ||
+        !fileName ||
+        /[\/\\\u0000-\u001f\u007f]/.test(fileName)
+      ) {
+        response.status(400).json({ error: "Invalid release asset path." });
         return;
       }
-      const supabase = createClient(supabaseUrl, serviceRoleKey, {
-        auth: { autoRefreshToken: false, persistSession: false },
-      });
+      const supabase = createServiceRoleClient(env);
       const { data: projects, error: projectError } = await supabase
         .from("projects")
-        .select("id,name");
+        .select("id,name")
+        .eq("visibility", "public")
+        .limit(500);
       if (projectError) throw projectError;
       const project = (projects ?? []).find(
         (candidate) => projectSlug(candidate.name).toLowerCase() === projectSlugValue.toLowerCase(),
@@ -226,21 +317,32 @@ export async function handleReleaseArchiveRequest(
         response.status(404).json({ error: "Release asset not found." });
         return;
       }
-      const downloaded = await fetch(asset.url);
+      if (!safeRemoteUrl(asset.url)) {
+        response.status(404).json({ error: "Release asset not found." });
+        return;
+      }
+      const downloadContentType = typeof asset.contentType === "string" &&
+          /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(asset.contentType)
+        ? asset.contentType
+        : "application/octet-stream";
+      const downloaded = await fetch(asset.url, {
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+      });
       if (!downloaded.ok) {
         response.status(downloaded.status).json({ error: "Release asset could not be downloaded." });
         return;
       }
       const bytes = new Uint8Array(await downloaded.arrayBuffer());
-      const contentType = asset.contentType || downloaded.headers.get("content-type") || "application/octet-stream";
-      response.setHeader("Content-Type", contentType);
+      response.setHeader("Content-Type", downloadContentType);
       response.setHeader("Content-Disposition", `attachment; filename="${safeFilename(asset.name)}"; filename*=UTF-8''${encodeURIComponent(asset.name)}`);
       response.setHeader("Cache-Control", "private, max-age=300");
       response.setHeader("Content-Length", bytes.byteLength);
       if (request.method === "HEAD") response.status(200).end();
       else response.status(200).end(bytes);
-    } catch {
-      response.status(400).json({ error: "Invalid release asset path." });
+    } catch (error) {
+      logSafeError("Release asset request failed:", error);
+      response.status(503).json({ error: "Release asset is temporarily unavailable." });
     }
     return;
   }
@@ -283,19 +385,23 @@ export async function handleReleaseArchiveRequest(
     const projectSlugValue = decodeURIComponent(projectSegment);
     const version = decodeURIComponent(versionSegment);
     const fileName = decodeURIComponent(fileSegment);
-    const supabaseUrl = env.SUPABASE_URL;
-    const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
-    if (!supabaseUrl || !serviceRoleKey) {
-      response.status(500).json({ error: "Release archive is temporarily unavailable." });
+    if (
+      !/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(projectSlugValue) ||
+      !version ||
+      /[\/\\\u0000-\u001f\u007f]/.test(version) ||
+      !fileName ||
+      /[\/\\\u0000-\u001f\u007f]/.test(fileName)
+    ) {
+      response.status(400).json({ error: "Invalid release archive path." });
       return;
     }
 
-    const supabase = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
+    const supabase = createServiceRoleClient(env);
     const { data: projects, error: projectError } = await supabase
       .from("projects")
-      .select("id,name");
+      .select("id,name")
+      .eq("visibility", "public")
+      .limit(500);
     if (projectError) throw projectError;
     const project = (projects ?? []).find(
       (candidate) =>
@@ -322,15 +428,25 @@ export async function handleReleaseArchiveRequest(
       return;
     }
 
-    const downloaded = await fetch(asset.url);
+    if (!safeRemoteUrl(asset.url)) {
+      response.status(404).json({ error: "Release asset not found." });
+      return;
+    }
+    const downloadContentType = typeof asset.contentType === "string" &&
+        /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(asset.contentType)
+      ? asset.contentType
+      : "application/octet-stream";
+    const downloaded = await fetch(asset.url, {
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
     if (!downloaded.ok) {
       response.status(downloaded.status).json({ error: "Release asset could not be downloaded." });
       return;
     }
     const bytes = new Uint8Array(await downloaded.arrayBuffer());
-    const contentType = asset.contentType || downloaded.headers.get("content-type") || "application/octet-stream";
     const filename = safeFilename(asset.name);
-    response.setHeader("Content-Type", contentType);
+    response.setHeader("Content-Type", downloadContentType);
     response.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
     response.setHeader("Cache-Control", "private, max-age=300");
     response.setHeader("Content-Length", bytes.byteLength);
@@ -339,7 +455,8 @@ export async function handleReleaseArchiveRequest(
     } else {
       response.status(200).end(bytes);
     }
-  } catch {
-    response.status(400).json({ error: "Invalid release archive path." });
+  } catch (error) {
+    logSafeError("Release archive request failed:", error);
+    response.status(503).json({ error: "Release archive is temporarily unavailable." });
   }
 }

@@ -1,4 +1,3 @@
-import { createClient } from "@supabase/supabase-js";
 import type { Language } from "../types/projects.js";
 import {
   renderProjectPreviewHtml,
@@ -6,6 +5,15 @@ import {
 } from "../utils/projectPreview.js";
 import { projectSlug } from "../utils/projectSlug.js";
 import { trackDatabaseActivity } from "./database-activity.js";
+import {
+  createServiceRoleClient,
+  logSafeError,
+  type Environment,
+} from "./security.js";
+
+type ServiceRoleClientFactory = (
+  env: Environment,
+) => ReturnType<typeof createServiceRoleClient>;
 
 interface PreviewRequest {
   method?: string;
@@ -23,10 +31,71 @@ interface PreviewResponse {
   end(body?: string): PreviewResponse;
 }
 
-type Environment = Record<string, string | undefined>;
-
 function firstHeader(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
+  return Array.isArray(value) ? value.length === 1 ? value[0] : undefined : value;
+}
+
+function deploymentOrigin(env: Environment): string | null {
+  const configuredOrigin =
+    env.SITE_URL ||
+    env.URL ||
+    env.DEPLOY_PRIME_URL ||
+    (env.VERCEL_ENV === "production" && env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : "") ||
+    (env.VERCEL_URL ? `https://${env.VERCEL_URL}` : "") ||
+    env.CF_PAGES_URL ||
+    "";
+  if (configuredOrigin) {
+    try {
+      const parsed = new URL(
+        configuredOrigin.includes("://")
+          ? configuredOrigin
+          : `https://${configuredOrigin}`,
+      );
+      if (
+        (parsed.protocol === "https:" ||
+          (env.NODE_ENV !== "production" &&
+            parsed.protocol === "http:" &&
+            ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname))) &&
+        !parsed.username &&
+        !parsed.password &&
+        (parsed.pathname === "/" || parsed.pathname === "") &&
+        !parsed.search &&
+        !parsed.hash
+      ) {
+        return parsed.origin;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  return null;
+}
+
+function previewOrigin(request: PreviewRequest, env: Environment): string | null {
+  const deployment = deploymentOrigin(env);
+  if (deployment) return deployment;
+  if (env.NODE_ENV === "production") return null;
+
+  const host = firstHeader(request.headers.host);
+  const forwardedProtocol = firstHeader(request.headers["x-forwarded-proto"]);
+  const protocol = forwardedProtocol || "http";
+  if (!host || (protocol !== "http" && protocol !== "https")) return null;
+  try {
+    const parsed = new URL(`${protocol}://${host}`);
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== "/" ||
+      parsed.search ||
+      parsed.hash
+    ) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
 }
 
 function isProjectPreviewSource(value: unknown): value is ProjectPreviewSource {
@@ -51,6 +120,7 @@ export async function handleProjectPreviewRequest(
   request: PreviewRequest,
   response: PreviewResponse,
   env: Environment = process.env,
+  clientFactory: ServiceRoleClientFactory = createServiceRoleClient,
 ): Promise<void> {
   response.setHeader("X-Content-Type-Options", "nosniff");
 
@@ -61,24 +131,41 @@ export async function handleProjectPreviewRequest(
     return;
   }
 
-  const requestUrl = new URL(
-    request.url ?? "/api/project-preview",
-    `https://${request.headers.host ?? "localhost"}`,
-  );
+  let requestUrl: URL;
+  try {
+    requestUrl = new URL(request.url ?? "/api/project-preview", "http://localhost");
+  } catch {
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Content-Type", "text/plain; charset=utf-8");
+    response.status(400).end("Invalid project preview request.");
+    return;
+  }
+  if ([...new Set(requestUrl.searchParams.keys())].some((key) =>
+    !["lang", "name"].includes(key) ||
+    requestUrl.searchParams.getAll(key).length !== 1
+  )) {
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Content-Type", "text/plain; charset=utf-8");
+    response.status(400).end("Invalid project preview request.");
+    return;
+  }
   const languageParam = requestUrl.searchParams.get("lang");
   const projectName = requestUrl.searchParams.get("name")?.trim();
   if (
     (languageParam !== "en" && languageParam !== "zh") ||
-    !projectName
+    !projectName ||
+    projectName.length > 160 ||
+    projectName.includes("/") ||
+    projectName.includes("\\") ||
+    /[\u0000-\u001f\u007f]/.test(projectName)
   ) {
     response.setHeader("Content-Type", "text/plain; charset=utf-8");
     response.status(400).end("Invalid project preview request.");
     return;
   }
 
-  const supabaseUrl = env.SUPABASE_URL;
-  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !serviceRoleKey) {
+  const origin = previewOrigin(request, env);
+  if (!origin) {
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Content-Type", "text/plain; charset=utf-8");
     response.status(503).end("Project preview is temporarily unavailable.");
@@ -87,13 +174,13 @@ export async function handleProjectPreviewRequest(
 
   let project: ProjectPreviewSource | undefined;
   try {
-    const supabase = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
+    const supabase = clientFactory(env);
     await trackDatabaseActivity(supabase);
     const { data: projects, error } = await supabase
       .from("projects")
       .select("name,description,primary_media")
+      .eq("visibility", "public")
+      .limit(500);
     if (error) throw error;
 
     const requestedSlug = projectSlug(projectName).toLowerCase();
@@ -103,7 +190,7 @@ export async function handleProjectPreviewRequest(
     );
     if (isProjectPreviewSource(match)) project = match;
   } catch (error) {
-    console.error("Project preview request failed:", error);
+    logSafeError("Project preview request failed:", error);
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Content-Type", "text/plain; charset=utf-8");
     response.status(503).end("Project preview is temporarily unavailable.");
@@ -116,15 +203,6 @@ export async function handleProjectPreviewRequest(
     response.status(404).end("Project not found.");
     return;
   }
-
-  const host =
-    firstHeader(request.headers["x-forwarded-host"]) ??
-    request.headers.host ??
-    "localhost";
-  const protocol =
-    firstHeader(request.headers["x-forwarded-proto"]) ??
-    (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
-  const origin = `${protocol}://${host}`;
 
   response.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate=600");
   response.setHeader("Content-Type", "text/html; charset=utf-8");
