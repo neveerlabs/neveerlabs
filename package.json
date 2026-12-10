@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build",
+    "typecheck": "tsc -b",
     "preview": "vite preview --host 0.0.0.0",
+    "admin:cli": "node --env-file-if-exists=.env scripts/admin-cli.mjs",
     "projects:manage": "node --env-file-if-exists=.env scripts/projects-manager.mjs"
   },
   "dependencies": {

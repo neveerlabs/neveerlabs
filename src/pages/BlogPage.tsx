@@ -205,9 +205,6 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
     const publishedDate = formattedDate(post.published_at, language);
     return (
       <article className="blog-article">
-        <button className="blog-back-link" onClick={onBack} type="button">
-          <ArrowLeft size={15} /> {text.back}
-        </button>
         <header className="blog-article-header">
           <div className="blog-article-meta">
             {publishedDate && <time dateTime={post.published_at ?? undefined}>{publishedDate}</time>}
@@ -241,7 +238,6 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
   return (
     <section className="blog-list-page">
       <header className="blog-list-header">
-        <span className="blog-eyebrow">NEVERLABS · JOURNAL</span>
         <h1>{text.title}</h1>
         <p>{text.description}</p>
       </header>

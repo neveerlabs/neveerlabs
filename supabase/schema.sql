@@ -8,11 +8,7 @@ create table if not exists public.projects (
   id uuid primary key default gen_random_uuid(),
   name text not null unique,
   visibility text null check (visibility in ('public', 'private')),
-  platform text[] null check (
-    platform is null or platform <@ array[
-      'web', 'mobile application', 'desktop application', 'cli', 'other'
-    ]::text[]
-  ),
+  platform text[] null,
   description jsonb not null default '{"en": "", "zh": ""}'::jsonb,
   framework text[] null,
   keyword text[] null,
@@ -23,6 +19,11 @@ create table if not exists public.projects (
   completed_at timestamptz null,
   sort_order integer not null default 0,
   footer_pin_order smallint null,
+  constraint projects_platform_valid check (
+    platform is null or platform <@ array[
+      'web', 'mobile application', 'desktop application', 'cli', 'other'
+    ]::text[]
+  ),
   constraint projects_footer_pin_order_valid check (
     footer_pin_order is null or (
       footer_pin_order between 1 and 5 and visibility in ('public', 'private')
@@ -45,6 +46,42 @@ create table if not exists public.project_changelogs (
   assets jsonb not null default '[]'::jsonb,
   released_at timestamptz not null default now()
 );
+
+create table if not exists public.blog_posts (
+  id uuid primary key default gen_random_uuid(),
+  slug text not null unique,
+  title jsonb not null default '{"en": "", "zh": ""}'::jsonb,
+  excerpt jsonb not null default '{"en": "", "zh": ""}'::jsonb,
+  content jsonb not null default '{"en": "", "zh": ""}'::jsonb,
+  tags text[] not null default '{}'::text[],
+  cover_image text null,
+  status text not null default 'draft' check (status in ('draft', 'published')),
+  featured boolean not null default false,
+  published_at timestamptz null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists blog_posts_published_idx
+  on public.blog_posts (status, published_at desc, created_at desc);
+
+create or replace function public.set_blog_post_updated_at()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+revoke all on function public.set_blog_post_updated_at() from public, anon, authenticated;
+
+drop trigger if exists blog_posts_set_updated_at on public.blog_posts;
+create trigger blog_posts_set_updated_at
+  before update on public.blog_posts
+  for each row execute function public.set_blog_post_updated_at();
 
 create table if not exists public.contributors (
   id uuid primary key default gen_random_uuid(),
@@ -109,9 +146,19 @@ create trigger project_changelogs_prevent_project_reassignment
 
 alter table public.projects enable row level security;
 alter table public.project_changelogs enable row level security;
+alter table public.blog_posts enable row level security;
 alter table public.contributors enable row level security;
 alter table public.project_contributors enable row level security;
 alter table public.changelog_contributors enable row level security;
+
+drop policy if exists blog_posts_public_published_read on public.blog_posts;
+create policy blog_posts_public_published_read
+  on public.blog_posts
+  for select
+  to anon, authenticated
+  using (status = 'published');
+revoke all on table public.blog_posts from public, anon, authenticated;
+grant select on table public.blog_posts to anon, authenticated;
 
 insert into storage.buckets (id, name, public)
 values ('project-media', 'project-media', true)
@@ -305,6 +352,7 @@ begin
   foreach table_name in array array[
     'projects',
     'project_changelogs',
+    'blog_posts',
     'contributors',
     'project_contributors',
     'changelog_contributors'

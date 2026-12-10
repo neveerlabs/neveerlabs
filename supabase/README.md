@@ -4,16 +4,11 @@ Dokumen ini menjelaskan cara menyiapkan Supabase, mengisi proyek melalui Table E
 
 ## 1. Siapkan database
 
-Untuk **project Supabase baru**, jalankan `schema.sql`, lalu `commit_manager.sql` di SQL Editor. `schema.sql` menyiapkan tabel `projects` dan `project_changelogs`, bucket publik `project-media`, pemicu penghapusan media, dan tabel privat `cache` untuk pencatatan aktivitas serta keepalive database. File media bisa dibaca lewat URL publik, tetapi tidak ada policy yang mengizinkan client publik me-list isi bucket. Ekstensi `pg_net` dan schema `vault` juga disiapkan. `commit_manager.sql` memasang fungsi commit atomik yang hanya dapat dipanggil dengan role `service_role`.
+Untuk **project Supabase baru**, jalankan `schema.sql`, lalu `commit_manager.sql` di SQL Editor. `schema.sql` menyiapkan tabel projects, changelogs, contributors, dan blog posts; policy blog hanya memberi akses baca untuk post berstatus `published`. File media bisa dibaca lewat URL publik, tetapi tidak ada policy yang mengizinkan client publik me-list isi bucket. File ini juga menyiapkan bucket `project-media`, pemicu penghapusan media, tabel privat `cache`, serta fungsi pencatatan aktivitas dan keepalive. Ekstensi `pg_net` dan schema `vault` disiapkan untuk penghapusan media. `commit_manager.sql` memasang fungsi commit atomik yang hanya dapat dipanggil dengan role `service_role`.
 
-Untuk **database yang sudah digunakan**, jangan jalankan file setup ini secara otomatis. Jalankan migrasi yang belum diterapkan di SQL Editor sesuai urutan nama file: `migrations/20261126190000_normalize_contributors.sql`, `migrations/20261127130000_remove_public_project_media_listing_policy.sql`, `migrations/20261127142000_add_database_keepalive.sql`, `migrations/20261129190000_add_release_assets.sql`, lalu `migrations/20261129200000_add_footer_project_pins.sql`. Migrasi penghapusan policy menutup listing publik bucket `project-media`; status bucket dan akses file lewat URL publik tidak berubah.
+Untuk **database yang sudah digunakan**, jangan jalankan file setup ini secara otomatis. Terapkan hanya migrasi yang belum tercatat sebagai applied, sesuai urutan nama file: `migrations/20261202200900_projects_platform_array.sql`, `migrations/20261210120000_add_blog_posts.sql`, lalu `migrations/20261210130000_blog_posts_public_read_policy.sql`. Supabase CLI memakai folder `migrations/` untuk melacak perubahan database; jangan menghapus migrasi yang sudah diterapkan hanya karena definisinya juga ada di `schema.sql`. Setelah perubahan skema proyek, jalankan ulang `commit_manager.sql` bila fungsi atomik perlu disesuaikan.
 
-Untuk release dengan file unduhan dan pin proyek di footer:
-1. Migrasi `migrations/20261129190000_add_release_assets.sql` menambahkan kolom JSON `assets` pada `project_changelogs` dan menyertakan asset dalam pembersihan media saat project atau release dihapus.
-2. Migrasi `migrations/20261129200000_add_footer_project_pins.sql` menambahkan kolom urutan pin footer; database membatasi pin hingga lima project dengan visibility `public` atau `private`.
-3. Jalankan ulang seluruh `commit_manager.sql` setelah migrasi agar fungsi atomik `apply_projects_commit` menyimpan dan memperbarui kolom `assets` serta urutan pin footer.
-4. Untuk database yang sudah menerapkan migrasi pin footer, jalankan `migrations/20261130222300_allow_private_footer_pins.sql` agar project `private` dapat ikut dipin.
-5. Jalankan `migrations/20261202200900_projects_platform_array.sql` untuk mengubah `platform` menjadi array, lalu jalankan ulang `commit_manager.sql` agar commit menyimpan satu atau beberapa platform.
+`schema.sql` adalah snapshot setup final untuk database baru, bukan pengganti riwayat migrasi untuk database yang sudah berjalan. File migration disimpan agar `supabase db push` dan setup database lain tetap dapat menerapkan perubahan yang belum ada.
 
 Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan pembacaan melalui API server. Vercel Cron memeriksa status harian; setelah 5 hari tanpa aktivitas nyata, fungsi membuat lalu langsung menghapus baris pulse di `public.cache`, sambil menyimpan waktu keepalive terakhir. Atur `CRON_SECRET` di environment **Production** Vercel agar endpoint terjadwal dapat diautentikasi. Ini adalah mekanisme best-effort, bukan jaminan dari Supabase bahwa project tidak akan dipause.
 
@@ -140,6 +135,32 @@ Di editor proyek, tombol **Pin** menyematkan proyek publik ke kolom Projects pad
 Pemilih media dapat memilih file yang sudah ada atau menyiapkan unggahan baru. URL file baru langsung tersedia untuk disalin ke deskripsi, tetapi file diunggah paralel (maksimal tiga sekaligus) hanya saat commit. File dikirim langsung ke Supabase menggunakan signed upload URL; service-role key tetap di server. Jika commit database gagal, file yang sudah diunggah akan dibersihkan. Jika hasil transaksi tidak dapat dipastikan karena koneksi terputus, periksa data Supabase sebelum mencoba commit ulang.
 
 Format file yang didukung: JPG/JPEG, PNG, GIF, WebP, AVIF, MP4, MOV, M4V, dan WebM. Manajer terminal lama masih tersedia sebagai alternatif melalui `npm run projects:manage`.
+
+### CLI remote untuk projects dan blog posts
+
+CLI memakai `SUPABASE_URL` dan `SUPABASE_SERVICE_ROLE_KEY` dari `.env`. Perintah `list` dan `get` bersifat read-only. `create` menambah baris, `update` memerlukan `--id`, dan `delete` memerlukan konfirmasi interaktif atau flag eksplisit `--yes`.
+
+```sh
+npm run admin:cli -- projects list --limit 20
+npm run admin:cli -- projects get --id <uuid>
+npm run admin:cli -- projects create --file ./project.json
+npm run admin:cli -- projects update --id <uuid> --data '{"visibility":"private"}'
+npm run admin:cli -- projects delete --id <uuid>
+
+npm run admin:cli -- blog list
+npm run admin:cli -- blog get --slug building-small-reliable-apis
+npm run admin:cli -- blog create --file ./blog-post.json
+npm run admin:cli -- blog update --id <uuid> --data '{"featured":true}'
+npm run admin:cli -- blog delete --id <uuid>
+```
+
+Seed artikel contoh yang aman untuk dijalankan ulang:
+
+```sh
+npm run admin:cli -- blog seed-samples
+```
+
+Seed melakukan `insert` untuk slug contoh yang belum ada. Untuk slug contoh yang sudah ada, seed hanya mengubah kolom `cover_image` agar gambar lokal tampil; kolom lainnya dan semua post di luar tiga slug contoh tidak disentuh. Jalankan `npm run typecheck` untuk memeriksa TypeScript dan `npm run build` untuk membangun situs.
 
 Menghapus pilihan media dari sebuah baris hanya melepas tautannya; file Storage tidak otomatis dihapus karena mungkin dipakai baris lain. Penghapusan proyek atau catatan rilis dapat menghapus file terkait setelah pengaturan Edge Function dan Vault di bagian berikut selesai.
 
