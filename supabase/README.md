@@ -132,7 +132,7 @@ Pilih tabel dari sidebar, cari atau pilih baris dari daftar, lalu lihat detail, 
 
 Urutan proyek bisa diubah dengan menyeret baris proyek ke posisi baru di daftar **Projects** pada sidebar. Perubahan urutan ikut diantrekan dan baru diterapkan setelah **Commit changes**.
 
-Di editor proyek, tombol **Pin** menyematkan proyek publik ke kolom Projects pada footer; **Unpin** melepasnya. Maksimal lima proyek dapat disematkan, dan perubahan baru tampil setelah **Commit changes**.
+Di editor proyek, tombol **Pin** menyematkan proyek ke kolom Projects pada footer desktop/tablet; **Unpin** melepasnya. Maksimal lima proyek dapat disematkan, dan perubahan baru tampil setelah **Commit changes**. Kolom Projects dan Connect tidak ditampilkan pada footer mobile.
 
 Pemilih media dapat memilih file yang sudah ada atau menyiapkan unggahan baru. URL file baru langsung tersedia untuk disalin ke deskripsi, tetapi file diunggah paralel (maksimal tiga sekaligus) hanya saat commit. File dikirim langsung ke Supabase menggunakan signed upload URL; service-role key tetap di server. Jika commit database gagal, file yang sudah diunggah akan dibersihkan. Jika hasil transaksi tidak dapat dipastikan karena koneksi terputus, periksa data Supabase sebelum mencoba commit ulang.
 

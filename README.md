@@ -7,44 +7,26 @@
   />
 </p>
 
-<h1 align="center">M. Syalman Al Farizi</h1>
+<h1 align="center">Hi, I'm M. Syalman Al Farizi 👋</h1>
 
 <p align="center">
-  <strong>Building useful things and exploring ideas through Neverlabs.</strong>
-  <br />
-  Software projects, practical technology, and hands-on problem solving.
+  I'm the person behind Neverlabs, where I build useful software, explore practical technology,
+  and turn ideas into web and mobile apps, CLI tools, and small experiments.
 </p>
 
 <p align="center">
-  <a href="https://github.com/neveerlabs?tab=repositories">Explore my projects</a>
-  ·
+  <a href="https://github.com/neveerlabs?tab=repositories">Projects</a> ·
   <a href="https://www.linkedin.com/in/neverlabs/">LinkedIn</a>
+  ·
+  <a href="https://instagram.com/neveerlabs">Instagram</a>
+  ·
+  <a href="https://t.me/Neverlabs">Telegram</a>
   ·
   <a href="mailto:neverlabs4@gmail.com">Email</a>
 </p>
 
----
+## GitHub activity
 
-## About
+Live contribution trends across my public GitHub repositories:
 
-Neverlabs is my personal space for exploring ideas, building software, and sharing practical technology. I enjoy turning everyday problems into useful tools, while bringing a hands-on background in networking and IT support.
-
-## What I work on
-
-- Web and mobile applications
-- CLI tools and small software experiments
-- Networking, LAN configuration, and MikroTik
-- Computer and laptop support
-
-## Tools I use
-
-**Languages:** TypeScript, JavaScript, Python, CSS<br />
-**Other interests:** React, CLI development, networking, and IT support
-
-## Find me
-
-- [GitHub](https://github.com/neveerlabs)
-- [LinkedIn](https://www.linkedin.com/in/neverlabs/)
-- [Instagram](https://instagram.com/neveerlabs)
-- [Telegram](https://t.me/Neverlabs)
-- [Email](mailto:neverlabs4@gmail.com)
+![GitHub contribution activity](https://github-profile-summary-cards.vercel.app/api/cards/profile-details?username=neveerlabs&theme=github)

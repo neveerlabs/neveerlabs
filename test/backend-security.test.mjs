@@ -988,8 +988,20 @@ describe("public data and validation boundaries", () => {
 
   it("includes public and private projects in listings and detail lookups", async () => {
     const projectRows = [
-      { id: "public-id", name: "Public", visibility: "public", description: { en: "", zh: "" } },
-      { id: "private-id", name: "Private Project", visibility: "private", description: { en: "", zh: "" } },
+      {
+        id: "public-id",
+        name: "Public",
+        visibility: "public",
+        footer_pin_order: 1,
+        description: { en: "", zh: "" },
+      },
+      {
+        id: "private-id",
+        name: "Private Project",
+        visibility: "private",
+        footer_pin_order: null,
+        description: { en: "", zh: "" },
+      },
     ];
     const client = fakeClient({
       projects: projectRows,
@@ -1008,6 +1020,18 @@ describe("public data and validation boundaries", () => {
       listResponse.body.map((project) => project.name),
       ["Public", "Private Project"],
     );
+
+    const pinnedResponse = responseMock();
+    await projects.handleProjectsRequest(
+      requestMock({ url: "/api/projects?footer=pinned" }),
+      pinnedResponse,
+      env,
+      () => client,
+    );
+    assert.equal(pinnedResponse.statusCode, 200);
+    assert.deepEqual(pinnedResponse.body, [
+      { id: "public-id", name: "Public", footer_pin_order: 1 },
+    ]);
 
     const detailResponse = responseMock();
     await projects.handleProjectsRequest(
