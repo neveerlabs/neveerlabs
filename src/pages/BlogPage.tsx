@@ -20,6 +20,8 @@ const copy = {
     allTags: "All topics",
     featuredOnly: "Featured only",
     featured: "Featured",
+    moreStories: "More stories",
+    recommendedReading: "Recommended reading",
     readMore: "Read article",
     noPosts: "No published posts yet",
     noPostsDescription: "New notes will appear here when they are ready.",
@@ -40,6 +42,8 @@ const copy = {
     allTags: "所有主题",
     featuredOnly: "仅看精选",
     featured: "精选",
+    moreStories: "更多文章",
+    recommendedReading: "相关阅读",
     readMore: "阅读文章",
     noPosts: "暂无已发布文章",
     noPostsDescription: "新文章发布后会显示在这里。",
@@ -83,10 +87,24 @@ function coverImageSource(value: string): string {
     : `/${value}`;
 }
 
+function recommendPosts(post: BlogPost, candidates: BlogPost[]): BlogPost[] {
+  return candidates
+    .filter((candidate) => candidate.id !== post.id)
+    .map((candidate, index) => ({
+      candidate,
+      index,
+      sharedTags: candidate.tags.filter((item) => post.tags.includes(item)).length,
+    }))
+    .sort((a, b) => b.sharedTags - a.sharedTags || a.index - b.index)
+    .slice(0, 3)
+    .map(({ candidate }) => candidate);
+}
+
 export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) {
   const text = copy[language];
   const [posts, setPosts] = useState<BlogPost[]>([]);
   const [post, setPost] = useState<BlogPost | null>(null);
+  const [recommendedPosts, setRecommendedPosts] = useState<BlogPost[]>([]);
   const [loadState, setLoadState] = useState<
     "loading" | "ready" | "error" | "not-found"
   >("loading");
@@ -99,6 +117,7 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
     const controller = new AbortController();
     setPosts([]);
     setPost(null);
+    setRecommendedPosts([]);
     setLoadState("loading");
     const endpoint = slug
       ? `/api/blog?slug=${encodeURIComponent(slug)}`
@@ -119,6 +138,21 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
             throw new Error("Blog API returned an invalid article.");
           }
           setPost(data);
+          void fetch("/api/blog", { signal: controller.signal })
+            .then(async (response) => {
+              if (!response.ok) {
+                throw new Error(`Blog recommendations API returned ${response.status}.`);
+              }
+              const recommendations = (await response.json()) as BlogPost[];
+              if (!Array.isArray(recommendations)) {
+                throw new Error("Blog API returned an invalid recommendations list.");
+              }
+              setRecommendedPosts(recommendPosts(data, recommendations));
+            })
+            .catch((error: unknown) => {
+              if (controller.signal.aborted) return;
+              console.error("Unable to load blog recommendations:", error);
+            });
         } else {
           if (!Array.isArray(data)) {
             throw new Error("Blog API returned an invalid article list.");
@@ -168,6 +202,59 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
     onNavigate(targetSlug);
   };
 
+  const leadPost = filteredPosts.find((item) => item.featured) ?? filteredPosts[0] ?? null;
+  const otherPosts = leadPost
+    ? filteredPosts.filter((item) => item.id !== leadPost.id)
+    : [];
+  const moreStories = otherPosts.slice(0, 3);
+  const feedPosts = otherPosts.slice(3);
+
+  const renderBlogCard = (
+    item: BlogPost,
+    variant: "lead" | "popular" | "feed",
+  ) => {
+    const itemTitle = localizedText(item.title, language);
+    const itemExcerpt = localizedText(item.excerpt, language);
+    const date = formattedDate(item.published_at, language);
+    const href = postHref(language, item.slug);
+    return (
+      <article className={`blog-card blog-card--${variant}`} key={item.id}>
+        <a
+          aria-label={`${text.readMore}: ${itemTitle}`}
+          className="blog-card-link"
+          href={href}
+          onClick={(event) => handlePostClick(event, item.slug)}
+        >
+          {item.cover_image ? (
+            <img
+              alt=""
+              className="blog-card-cover"
+              loading="lazy"
+              src={coverImageSource(item.cover_image)}
+            />
+          ) : (
+            <div aria-hidden="true" className="blog-card-cover-placeholder" />
+          )}
+          <div className="blog-card-content">
+            <div className="blog-card-meta">
+              {item.tags[0] && <span className="blog-card-category">{item.tags[0]}</span>}
+              {item.featured && <span className="blog-featured-mark">{text.featured}</span>}
+              {date && <time dateTime={item.published_at ?? undefined}>{date}</time>}
+            </div>
+            <h2>{itemTitle}</h2>
+            {itemExcerpt && <p>{itemExcerpt}</p>}
+            <div className="blog-card-bottom">
+              <div className="blog-tags">
+                {item.tags.map((itemTag) => <span key={itemTag}>{itemTag}</span>)}
+              </div>
+              <span className="blog-read-more">{text.readMore}<ArrowUpRight size={15} /></span>
+            </div>
+          </div>
+        </a>
+      </article>
+    );
+  };
+
   if (loadState === "loading") {
     return (
       <section aria-live="polite" className="blog-state">
@@ -204,32 +291,69 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
     const title = localizedText(post.title, language);
     const publishedDate = formattedDate(post.published_at, language);
     return (
-      <article className="blog-article">
-        <header className="blog-article-header">
-          <div className="blog-article-meta">
-            {publishedDate && <time dateTime={post.published_at ?? undefined}>{publishedDate}</time>}
-            {post.featured && <span className="blog-featured-mark">{text.featured}</span>}
-          </div>
-          <h1>{title}</h1>
-          {localizedText(post.excerpt, language) && (
-            <p className="blog-article-excerpt">{localizedText(post.excerpt, language)}</p>
-          )}
-          {post.tags.length > 0 && (
-            <div className="blog-tags" aria-label={language === "zh" ? "文章标签" : "Article tags"}>
-              {post.tags.map((item) => <span key={item}>{item}</span>)}
+      <article className={`blog-article${recommendedPosts.length ? " blog-article--with-recommendations" : ""}`}>
+        <div className="blog-article-main">
+          <header className="blog-article-header">
+            <div className="blog-article-meta">
+              {publishedDate && <time dateTime={post.published_at ?? undefined}>{publishedDate}</time>}
+              {post.featured && <span className="blog-featured-mark">{text.featured}</span>}
             </div>
+            <h1>{title}</h1>
+            {localizedText(post.excerpt, language) && (
+              <p className="blog-article-excerpt">{localizedText(post.excerpt, language)}</p>
+            )}
+            {post.tags.length > 0 && (
+              <div className="blog-tags" aria-label={language === "zh" ? "文章标签" : "Article tags"}>
+                {post.tags.map((item) => <span key={item}>{item}</span>)}
+              </div>
+            )}
+          </header>
+          {post.cover_image && (
+            <img
+              alt=""
+              className="blog-article-cover"
+              src={coverImageSource(post.cover_image)}
+            />
           )}
-        </header>
-        {post.cover_image && (
-          <img
-            alt=""
-            className="blog-article-cover"
-            src={coverImageSource(post.cover_image)}
-          />
-        )}
-        <div className="blog-article-content">
-          <MarkdownContent source={localizedText(post.content, language)} />
+          <div className="blog-article-content">
+            <MarkdownContent source={localizedText(post.content, language)} />
+          </div>
         </div>
+        {recommendedPosts.length > 0 && (
+          <aside aria-labelledby="blog-recommendations-heading" className="blog-recommendations">
+            <h2 id="blog-recommendations-heading">{text.recommendedReading}</h2>
+            <div className="blog-recommendations-list">
+              {recommendedPosts.map((item) => {
+                const itemTitle = localizedText(item.title, language);
+                const itemExcerpt = localizedText(item.excerpt, language);
+                const date = formattedDate(item.published_at, language);
+                return (
+                  <a
+                    aria-label={`${text.readMore}: ${itemTitle}`}
+                    className="blog-recommendation"
+                    href={postHref(language, item.slug)}
+                    key={item.id}
+                    onClick={(event) => handlePostClick(event, item.slug)}
+                  >
+                    {item.cover_image ? (
+                      <img alt="" src={coverImageSource(item.cover_image)} loading="lazy" />
+                    ) : (
+                      <span aria-hidden="true" className="blog-recommendation-placeholder" />
+                    )}
+                    <span className="blog-recommendation-content">
+                      <span className="blog-recommendation-meta">
+                        {item.tags[0] && <span>{item.tags[0]}</span>}
+                        {date && <time dateTime={item.published_at ?? undefined}>{date}</time>}
+                      </span>
+                      <strong>{itemTitle}</strong>
+                      {itemExcerpt && <span className="blog-recommendation-excerpt">{itemExcerpt}</span>}
+                    </span>
+                  </a>
+                );
+              })}
+            </div>
+          </aside>
+        )}
       </article>
     );
   }
@@ -293,47 +417,25 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
           <p>{text.noResultsDescription}</p>
         </div>
       ) : (
-        <div className="blog-post-grid">
-          {filteredPosts.map((item) => {
-            const itemTitle = localizedText(item.title, language);
-            const itemExcerpt = localizedText(item.excerpt, language);
-            const date = formattedDate(item.published_at, language);
-            const href = postHref(language, item.slug);
-            return (
-              <article className="blog-card" key={item.id}>
-                <a
-                  aria-label={`${text.readMore}: ${itemTitle}`}
-                  className="blog-card-link"
-                  href={href}
-                  onClick={(event) => handlePostClick(event, item.slug)}
-                >
-                  {item.cover_image && (
-                    <img
-                      alt=""
-                      className="blog-card-cover"
-                      loading="lazy"
-                      src={coverImageSource(item.cover_image)}
-                    />
-                  )}
-                  <div className="blog-card-content">
-                    <div className="blog-card-meta">
-                      {date && <time dateTime={item.published_at ?? undefined}>{date}</time>}
-                      {item.featured && <span className="blog-featured-mark">{text.featured}</span>}
-                    </div>
-                    <h2>{itemTitle}</h2>
-                    {itemExcerpt && <p>{itemExcerpt}</p>}
-                    <div className="blog-card-bottom">
-                      <div className="blog-tags">
-                        {item.tags.map((itemTag) => <span key={itemTag}>{itemTag}</span>)}
-                      </div>
-                      <span className="blog-read-more">{text.readMore}<ArrowUpRight size={15} /></span>
-                    </div>
-                  </div>
-                </a>
-              </article>
-            );
-          })}
-        </div>
+        <>
+          <div className={`blog-editorial-layout${moreStories.length === 0 ? " blog-editorial-layout--single" : ""}`}>
+            {leadPost && renderBlogCard(leadPost, "lead")}
+            {moreStories.length > 0 && (
+              <aside aria-labelledby="blog-more-stories-heading" className="blog-more-stories">
+                <h2 id="blog-more-stories-heading">{text.moreStories}</h2>
+                <div className="blog-more-stories-list">
+                  {moreStories.map((item) => renderBlogCard(item, "popular"))}
+                </div>
+              </aside>
+            )}
+          </div>
+          {feedPosts.length > 0 && <hr className="blog-featured-divider" />}
+          {feedPosts.length > 0 && (
+            <div className="blog-post-grid">
+              {feedPosts.map((item) => renderBlogCard(item, "feed"))}
+            </div>
+          )}
+        </>
       )}
     </section>
   );

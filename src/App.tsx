@@ -45,6 +45,8 @@ type PageNavigationHandler = (
   projectName?: string,
 ) => void;
 
+const languageStorageKey = "language";
+
 function isUnderDevelopmentPage(
   page: Page,
 ): page is "privacy" | "terms" | "help" {
@@ -95,6 +97,28 @@ function getLanguageFromPathname(pathname: string): Language | null {
   return firstPathSegment === "en" || firstPathSegment === "zh"
     ? firstPathSegment
     : null;
+}
+
+function getStoredLanguagePreference(): Language | null {
+  try {
+    const storedLanguage = window.localStorage.getItem(languageStorageKey);
+    if (storedLanguage === "EN") return "en";
+    if (storedLanguage === "ZH") return "zh";
+  } catch (error) {
+    console.error("Unable to read saved language preference:", error);
+  }
+  return null;
+}
+
+function saveLanguagePreference(language: Language): void {
+  try {
+    window.localStorage.setItem(
+      languageStorageKey,
+      language === "en" ? "EN" : "ZH",
+    );
+  } catch (error) {
+    console.error("Unable to save language preference:", error);
+  }
 }
 
 function getPageFromPathname(pathname: string): Page {
@@ -1103,7 +1127,10 @@ function PageSections({
 
 function PortfolioApp() {
   const [language, setLanguage] = useState<Language>(
-    () => getLanguageFromPathname(window.location.pathname) ?? "en",
+    () =>
+      getLanguageFromPathname(window.location.pathname) ??
+      getStoredLanguagePreference() ??
+      "en",
   );
   const [currentPage, setCurrentPage] = useState<Page>(
     () => getPageFromPathname(window.location.pathname),
@@ -1135,6 +1162,10 @@ function PortfolioApp() {
   const hasLoadedProjects = useRef(false);
   const text = copy[language];
   const isChinese = language === "zh";
+
+  useEffect(() => {
+    saveLanguagePreference(language);
+  }, [language]);
 
   useEffect(() => {
     const controller = new AbortController();

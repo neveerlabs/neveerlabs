@@ -122,12 +122,12 @@ a {
 
 .top-loading-indicator-bar {
   display: block;
-  width: 28%;
+  width: 65%;
   height: 100%;
   border-radius: 0 999px 999px 0;
   background: var(--blue);
   box-shadow: 0 0 8px rgb(71 116 237 / 45%);
-  animation: top-loading-sweep 1.15s ease-in-out infinite;
+  animation: top-loading-sweep 1.45s ease-in-out infinite;
 }
 
 @keyframes top-loading-sweep {
@@ -135,7 +135,7 @@ a {
     transform: translateX(-110%);
   }
   to {
-    transform: translateX(460%);
+    transform: translateX(175%);
   }
 }
 
