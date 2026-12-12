@@ -3175,11 +3175,17 @@ function BlogWorkspace({
     setSaving(true);
     setFormError("");
     try {
-      const { id, slug, ...fields } = draft;
-      const generatedSlug = slug.trim() || blogSlugFromTitle(draft.title.en);
+      const { id } = draft;
+      const generatedSlug = draft.slug.trim() || blogSlugFromTitle(draft.title.en);
       const body = {
-        ...fields,
-        published_at: localInputToPublishedAt(fields.published_at),
+        title: draft.title,
+        excerpt: draft.excerpt,
+        content: draft.content,
+        tags: draft.tags,
+        cover_image: draft.cover_image,
+        status: draft.status,
+        featured: draft.featured,
+        published_at: localInputToPublishedAt(draft.published_at),
         ...(generatedSlug ? { slug: generatedSlug } : {}),
       };
       const saved = await adminRequest<BlogPost>(
