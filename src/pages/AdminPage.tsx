@@ -410,6 +410,93 @@ type StorageMediaFile = MediaItem & {
   publicUrl: string;
 };
 
+interface BlogImageReference {
+  url: string;
+  alt: string;
+  languages: Language[];
+}
+
+interface BlogUploadedMedia {
+  name: string;
+  path: string;
+  url: string;
+}
+
+type MediaPickerState = {
+  onSelect: (reference: string) => void;
+  imagesOnly: boolean;
+};
+
+function isBlogImageUrl(value: string): boolean {
+  if (!value || /[\u0000-\u001f]/u.test(value)) return false;
+  if (safeHttpUrl(value)) return true;
+  return value.startsWith("/") && !value.startsWith("//");
+}
+
+function isImageMedia(item: Pick<MediaItem, "name" | "contentType">): boolean {
+  return Boolean(
+    item.contentType?.startsWith("image/") ||
+    /\.(?:avif|gif|jpe?g|png|svg|webp)$/i.test(item.name),
+  );
+}
+
+function blogImageReferences(
+  content: LocalizedText,
+): BlogImageReference[] {
+  const references = new Map<string, BlogImageReference>();
+  const addReference = (url: string | undefined, alt: string, language: Language) => {
+    const trimmedUrl = url?.trim();
+    if (!trimmedUrl || !isBlogImageUrl(trimmedUrl)) return;
+    const existing = references.get(trimmedUrl);
+    if (existing) {
+      if (!existing.languages.includes(language)) existing.languages.push(language);
+      if (!existing.alt && alt) existing.alt = alt;
+    } else {
+      references.set(trimmedUrl, { url: trimmedUrl, alt, languages: [language] });
+    }
+  };
+
+  for (const language of ["en", "zh"] as const) {
+    const markdown = content[language];
+    const markdownImage = /!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\s*\)/g;
+    for (const match of markdown.matchAll(markdownImage)) {
+      addReference(match[2] ?? match[3], match[1] ?? "", language);
+    }
+    const htmlImage = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>/gi;
+    for (const match of markdown.matchAll(htmlImage)) {
+      const tag = match[0];
+      const alt = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+      addReference(match[1] ?? match[2] ?? match[3], alt?.[1] ?? alt?.[2] ?? "", language);
+    }
+  }
+  return [...references.values()];
+}
+
+function removeBlogImageReference(markdown: string, url: string): string {
+  const escapedUrl = url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return markdown
+    .replace(
+      new RegExp(
+        `!\\[[^\\]]*\\]\\(\\s*(?:<${escapedUrl}>|${escapedUrl})(?:\\s+["'][^"']*["'])?\\s*\\)`,
+        "g",
+      ),
+      "",
+    )
+    .replace(
+      new RegExp(
+        `<img\\b(?=[^>]*\\bsrc\\s*=\\s*(?:"${escapedUrl}"|'${escapedUrl}'|${escapedUrl}))[^>]*>`,
+        "gi",
+      ),
+      "",
+    );
+}
+
+function blogImageMarkdown(alt: string, url: string): string {
+  const safeAlt = alt.replace(/[\[\]\r\n]/g, " ").trim() || "Image";
+  const destination = /[\s()]/u.test(url) ? `<${url}>` : url;
+  return `![${safeAlt}](${destination})`;
+}
+
 function isPreviewableMedia(item: StorageMediaFile): boolean {
   return Boolean(
     item.contentType?.startsWith("image/") ||
@@ -430,6 +517,7 @@ type AdminRequestOptions = Omit<RequestInit, "body"> & { body?: unknown };
 
 const pendingPrefix = "__neverlabs_pending_upload__:";
 const acceptedMedia = ".jpg,.jpeg,.png,.gif,.webp,.avif,.mp4,.mov,.m4v,.webm";
+const acceptedBlogImageTypes = "image/jpeg,image/png,image/gif,image/webp,image/avif,.jpg,.jpeg,.png,.gif,.webp,.avif";
 const platforms: ProjectPlatform[] = [
   "web",
   "mobile application",
@@ -2488,11 +2576,13 @@ function MediaPickerDialog({
   onQueueUpload,
   onSelect,
   onClose,
+  imagesOnly = false,
 }: {
   pendingUploads: Map<string, PendingUpload>;
   onQueueUpload: (files: FileList) => Promise<unknown>;
   onSelect: (reference: string) => void;
   onClose: () => void;
+  imagesOnly?: boolean;
 }) {
   const [path, setPath] = useState("");
   const [response, setResponse] = useState<MediaResponse>({ items: [], nextOffset: null });
@@ -2537,7 +2627,8 @@ function MediaPickerDialog({
   };
 
   const matchingItems = response.items.filter((item) =>
-    item.name.toLowerCase().includes(search.toLowerCase()),
+    item.name.toLowerCase().includes(search.toLowerCase()) &&
+    (!imagesOnly || item.type === "folder" || isImageMedia(item)),
   );
 
   return (
@@ -2561,19 +2652,21 @@ function MediaPickerDialog({
               return <span key={nextPath}><ChevronRight size={13} /><button type="button" onClick={() => setPath(nextPath)}>{part}</button></span>;
             })}
           </div>
-          <label className="admin-file-upload">
-            <input
-              type="file"
-              multiple
-              accept={acceptedMedia}
-              onChange={(event) => {
-                void queueFiles(event.target.files);
-                event.target.value = "";
-              }}
-            />
-            {uploading ? <LoaderCircle className="admin-spinning" size={15} /> : <CloudUpload size={15} />}
-            Queue files
-          </label>
+          {!imagesOnly && (
+            <label className="admin-file-upload">
+              <input
+                type="file"
+                multiple
+                accept={acceptedMedia}
+                onChange={(event) => {
+                  void queueFiles(event.target.files);
+                  event.target.value = "";
+                }}
+              />
+              {uploading ? <LoaderCircle className="admin-spinning" size={15} /> : <CloudUpload size={15} />}
+              Queue files
+            </label>
+          )}
         </div>
 
         <div className="admin-media-search">
@@ -2608,22 +2701,24 @@ function MediaPickerDialog({
           )}
         </div>
 
-        <div className="admin-pending-uploads">
-          <div className="admin-pending-heading">
-            <span>Pending uploads</span>
-            <span>{pendingUploads.size}</span>
+        {!imagesOnly && (
+          <div className="admin-pending-uploads">
+            <div className="admin-pending-heading">
+              <span>Pending uploads</span>
+              <span>{pendingUploads.size}</span>
+            </div>
+            {pendingUploads.size === 0 ? (
+              <p>New files are prepared locally and uploaded only when you commit.</p>
+            ) : (
+              [...pendingUploads.entries()].map(([reference, file]) => (
+                <div className="admin-pending-file" key={reference}>
+                  <span><CloudUpload size={15} /><strong>{file.file.name}</strong></span>
+                  <button className="admin-inline-button" type="button" onClick={() => onSelect(reference)}>Use file</button>
+                </div>
+              ))
+            )}
           </div>
-          {pendingUploads.size === 0 ? (
-            <p>New files are prepared locally and uploaded only when you commit.</p>
-          ) : (
-            [...pendingUploads.entries()].map(([reference, file]) => (
-              <div className="admin-pending-file" key={reference}>
-                <span><CloudUpload size={15} /><strong>{file.file.name}</strong></span>
-                <button className="admin-inline-button" type="button" onClick={() => onSelect(reference)}>Use file</button>
-              </div>
-            ))
-          )}
-        </div>
+        )}
 
         {error && <p className="admin-form-error"><CircleAlert size={16} />{error}</p>}
       </section>
@@ -2794,6 +2889,19 @@ function newBlogPostDraft(): BlogPostDraft {
   };
 }
 
+function BlogImageThumbnail({ url, alt }: { url: string; alt: string }) {
+  const [failed, setFailed] = useState(!isBlogImageUrl(url));
+  useEffect(() => setFailed(!isBlogImageUrl(url)), [url]);
+  return failed || !isBlogImageUrl(url) ? (
+    <div className="admin-blog-image-fallback">
+      <ImagePlus size={20} />
+      <span>Preview unavailable</span>
+    </div>
+  ) : (
+    <img alt={alt} onError={() => setFailed(true)} src={url} />
+  );
+}
+
 function BlogWorkspace({
   posts,
   loading,
@@ -2802,6 +2910,8 @@ function BlogWorkspace({
   onReload,
   onSaved,
   onDeleted,
+  onBrowseMedia,
+  onUploadImages,
 }: {
   posts: BlogPost[];
   loading: boolean;
@@ -2810,9 +2920,15 @@ function BlogWorkspace({
   onReload: () => void;
   onSaved: (post: BlogPost) => void;
   onDeleted: (id: string) => void;
+  onBrowseMedia: (onPick: (reference: string) => void) => void;
+  onUploadImages: (files: FileList) => Promise<BlogUploadedMedia[]>;
 }) {
   const restoredBlog = useMemo(
-    () => readSessionJson<{ draft: BlogPostDraft | null; language: Language }>(
+    () => readSessionJson<{
+      draft: BlogPostDraft | null;
+      language: Language;
+      uploadedMedia?: BlogUploadedMedia[];
+    }>(
       ADMIN_BLOG_DRAFT_STORAGE_KEY,
     ),
     [],
@@ -2823,10 +2939,24 @@ function BlogWorkspace({
   const [language, setLanguage] = useState<Language>(
     () => restoredBlog?.language === "zh" ? "zh" : "en",
   );
+  const [uploadedMedia, setUploadedMedia] = useState<BlogUploadedMedia[]>(
+    () => restoredBlog?.uploadedMedia ?? [],
+  );
+  const [coverUrlInput, setCoverUrlInput] = useState(
+    () => restoredBlog?.draft?.cover_image ?? "",
+  );
+  const [coverUploading, setCoverUploading] = useState(false);
+  const [contentUploading, setContentUploading] = useState(false);
+  const [mediaMessage, setMediaMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
+  const markdownTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const markdownSelectionRef = useRef<{ language: Language; start: number; end: number } | null>(null);
+  const coverFileInputRef = useRef<HTMLInputElement>(null);
+  const contentFileInputRef = useRef<HTMLInputElement>(null);
+  const cleanupInFlightRef = useRef(new Set<string>());
   const searchTerm = search.trim().toLocaleLowerCase();
 
   useEffect(() => {
@@ -2834,15 +2964,187 @@ function BlogWorkspace({
       if (draft) {
         window.sessionStorage.setItem(
           ADMIN_BLOG_DRAFT_STORAGE_KEY,
-          JSON.stringify({ draft, language }),
+          JSON.stringify({ draft, language, uploadedMedia }),
         );
       } else {
         window.sessionStorage.removeItem(ADMIN_BLOG_DRAFT_STORAGE_KEY);
       }
     } catch {
-      // Draft recovery is best-effort and must not block editing.
+      setFormError("Unable to save the blog draft in this tab's session storage.");
     }
-  }, [draft, language]);
+  }, [draft, language, uploadedMedia]);
+
+  useEffect(() => {
+    if (!draft || uploadedMedia.length === 0) return;
+    const referencedPaths = new Set<string>();
+    const addPath = (value: string | null) => {
+      const path = storageObjectPath(value);
+      if (path) referencedPaths.add(path);
+    };
+    addPath(draft.cover_image);
+    for (const image of blogImageReferences(draft.content)) addPath(image.url);
+    const unused = uploadedMedia.filter(
+      (media) => !referencedPaths.has(media.path) && !cleanupInFlightRef.current.has(media.path),
+    );
+    if (unused.length === 0) return;
+    const paths = unused.map(({ path }) => path);
+    paths.forEach((path) => cleanupInFlightRef.current.add(path));
+    void adminRequest("/api/admin/media/cleanup", {
+      method: "POST",
+      body: { paths },
+    }).then(() => {
+      setUploadedMedia((current) => current.filter((media) => !paths.includes(media.path)));
+    }).catch((caught) => {
+      setFormError(
+        `Unable to clean up unused blog media: ${caught instanceof Error ? caught.message : String(caught)}`,
+      );
+    }).finally(() => {
+      paths.forEach((path) => cleanupInFlightRef.current.delete(path));
+    });
+  }, [draft, uploadedMedia]);
+
+  const cleanupDraftUploads = async (uploads: BlogUploadedMedia[]) => {
+    if (uploads.length === 0) return;
+    await adminRequest("/api/admin/media/cleanup", {
+      method: "POST",
+      body: { paths: uploads.map(({ path }) => path) },
+    });
+  };
+
+  const discardDraft = async () => {
+    setFormError("");
+    try {
+      await cleanupDraftUploads(uploadedMedia);
+      setUploadedMedia([]);
+      setDraft(null);
+      setCoverUrlInput("");
+      setMediaMessage("");
+    } catch (caught) {
+      setFormError(
+        `Unable to discard draft media: ${caught instanceof Error ? caught.message : String(caught)}`,
+      );
+    }
+  };
+
+  const setCoverImage = (value: string | null) => {
+    const trimmed = value?.trim() ?? "";
+    if (trimmed && !isBlogImageUrl(trimmed)) {
+      setFormError("Enter a valid HTTPS image URL or a local path beginning with /.");
+      return;
+    }
+    setFormError("");
+    setCoverUrlInput(trimmed);
+    setDraft((current) => current ? { ...current, cover_image: trimmed || null } : current);
+  };
+
+  const insertBlogImages = (images: Array<{ url: string; alt: string }>) => {
+    if (!draft || images.length === 0) return;
+    const validImages = images.filter((image) => isBlogImageUrl(image.url));
+    if (validImages.length !== images.length) {
+      setFormError("One or more selected image URLs are invalid.");
+    }
+    if (validImages.length === 0) return;
+    const currentText = draft.content[language];
+    const selection = markdownSelectionRef.current?.language === language
+      ? markdownSelectionRef.current
+      : null;
+    const start = selection?.start ?? currentText.length;
+    const end = selection?.end ?? start;
+    const insertion = validImages.map((image) => blogImageMarkdown(image.alt, image.url)).join("\n\n");
+    const prefix = start > 0 && currentText[start - 1] !== "\n" ? "\n\n" : "";
+    const suffix = end < currentText.length && currentText[end] !== "\n" ? "\n\n" : "";
+    const nextText = `${currentText.slice(0, start)}${prefix}${insertion}${suffix}${currentText.slice(end)}`;
+    const nextCursor = start + prefix.length + insertion.length;
+    markdownSelectionRef.current = {
+      language,
+      start: nextCursor,
+      end: nextCursor,
+    };
+    setDraft((current) => current ? {
+      ...current,
+      content: { ...current.content, [language]: nextText },
+    } : current);
+    window.requestAnimationFrame(() => {
+      if (markdownTextareaRef.current) {
+        markdownTextareaRef.current.focus();
+        markdownTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  const uploadCover = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setCoverUploading(true);
+    setMediaMessage("");
+    try {
+      const [image] = await onUploadImages(files);
+      if (image) {
+        setUploadedMedia((current) => [
+          ...current.filter((item) => item.path !== image.path),
+          image,
+        ]);
+        setCoverImage(image.url);
+        setMediaMessage(`${image.name} uploaded.`);
+      }
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : "Unable to upload cover image.");
+    } finally {
+      setCoverUploading(false);
+    }
+  };
+
+  const uploadContentImages = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setContentUploading(true);
+    setMediaMessage("");
+    try {
+      const images = await onUploadImages(files);
+      if (images.length > 0) {
+        setUploadedMedia((current) => [
+          ...current.filter((item) => !images.some((image) => image.path === item.path)),
+          ...images,
+        ]);
+        insertBlogImages(images.map(({ url, name }) => ({ url, alt: name })));
+        setMediaMessage(`${images.length} image${images.length === 1 ? "" : "s"} uploaded and inserted.`);
+      }
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : "Unable to upload blog images.");
+    } finally {
+      setContentUploading(false);
+    }
+  };
+
+  const copyBlogImageUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setMediaMessage("Image URL copied.");
+    } catch (caught) {
+      setFormError(`Unable to copy image URL: ${caught instanceof Error ? caught.message : String(caught)}`);
+    }
+  };
+
+  const openBlogImage = (url: string) => {
+    if (!isBlogImageUrl(url)) {
+      setFormError("This image URL is not valid.");
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
+
+  const removeBlogImage = (url: string) => {
+    setDraft((current) => current ? {
+      ...current,
+      content: {
+        en: removeBlogImageReference(current.content.en, url),
+        zh: removeBlogImageReference(current.content.zh, url),
+      },
+    } : current);
+  };
+
+  const imagesInDraft = useMemo(
+    () => draft ? blogImageReferences(draft.content) : [],
+    [draft],
+  );
   const filteredPosts = posts.filter((post) =>
     !searchTerm ||
     [
@@ -2854,6 +3156,7 @@ function BlogWorkspace({
   );
 
   const editPost = (post: BlogPost) => {
+    setCoverUrlInput(post.cover_image ?? "");
     setDraft({
       ...post,
       title: { ...post.title },
@@ -2887,7 +3190,9 @@ function BlogWorkspace({
         },
       );
       onSaved(saved);
+      setUploadedMedia([]);
       setDraft(null);
+      setCoverUrlInput("");
     } catch (caught) {
       setFormError(caught instanceof Error ? caught.message : "Unable to save blog post.");
     } finally {
@@ -2947,10 +3252,13 @@ function BlogWorkspace({
             </button>
             <button
               className="admin-button admin-button-primary"
+              disabled={saving || coverUploading || contentUploading}
               onClick={() => {
                 setDraft(newBlogPostDraft());
                 setLanguage("en");
+                setCoverUrlInput("");
                 setFormError("");
+                setMediaMessage("");
               }}
               type="button"
             >
@@ -2976,6 +3284,7 @@ function BlogWorkspace({
             >
               <button
                 className="admin-blog-post-main"
+                disabled={saving || coverUploading || contentUploading}
                 onClick={() => editPost(post)}
                 type="button"
               >
@@ -3000,6 +3309,7 @@ function BlogWorkspace({
                 <button
                   aria-label={`Edit ${post.title.en || post.title.zh || post.slug}`}
                   className="admin-icon-button"
+                  disabled={saving || coverUploading || contentUploading}
                   onClick={() => editPost(post)}
                   title="Edit post"
                   type="button"
@@ -3009,7 +3319,7 @@ function BlogWorkspace({
                 <button
                   aria-label={`Delete ${post.title.en || post.title.zh || post.slug}`}
                   className="admin-icon-button admin-blog-delete-button"
-                  disabled={deletingId === post.id}
+                  disabled={deletingId === post.id || saving || coverUploading || contentUploading}
                   onClick={() => {
                     setConfirmDeleteId(post.id);
                     setFormError("");
@@ -3059,16 +3369,13 @@ function BlogWorkspace({
               <div className="admin-editor-actions">
                 <button
                   className="admin-button admin-button-quiet"
-                  disabled={saving}
-                  onClick={() => {
-                    setDraft(null);
-                    setFormError("");
-                  }}
+                  disabled={saving || coverUploading || contentUploading}
+                  onClick={() => void discardDraft()}
                   type="button"
                 >
                   Cancel
                 </button>
-                <button className="admin-button admin-button-primary" disabled={saving} type="submit">
+                <button className="admin-button admin-button-primary" disabled={saving || coverUploading || contentUploading} type="submit">
                   {saving ? <><LoaderCircle className="admin-spinning" size={14} /> Saving…</> : "Save post"}
                 </button>
               </div>
@@ -3127,19 +3434,118 @@ function BlogWorkspace({
                     Clear / use current time on publish
                   </button>
                 </div>
-                <label className="admin-field">
+                <div className="admin-field admin-blog-cover-field">
                   <span className="admin-field-label">Cover image</span>
                   <input
-                    className="admin-input"
-                    onChange={(event) => setDraft({
-                      ...draft,
-                      cover_image: event.target.value || null,
-                    })}
-                    placeholder="Image URL or path"
-                    type="text"
-                    value={draft.cover_image ?? ""}
+                    accept={acceptedBlogImageTypes}
+                    className="admin-hidden-file-input"
+                    onChange={(event) => {
+                      void uploadCover(event.target.files);
+                      event.target.value = "";
+                    }}
+                    ref={coverFileInputRef}
+                    type="file"
                   />
-                </label>
+                  {draft.cover_image ? (
+                    <div className="admin-blog-cover-preview admin-media-single-preview">
+                      <div className="admin-media-card">
+                        <BlogImageThumbnail alt={draft.title.en || "Blog cover"} url={draft.cover_image} />
+                      </div>
+                      <div className="admin-blog-media-actions">
+                        <button
+                          className="admin-button admin-button-quiet"
+                          disabled={coverUploading}
+                          onClick={() => coverFileInputRef.current?.click()}
+                          type="button"
+                        >
+                          <CloudUpload size={13} /> Replace
+                        </button>
+                        <button
+                          className="admin-button admin-button-quiet"
+                          onClick={() => onBrowseMedia((reference) => setCoverImage(reference))}
+                          type="button"
+                        >
+                          <FileImage size={13} /> Library
+                        </button>
+                        <button
+                          aria-label="Open full-size cover image"
+                          className="admin-icon-button"
+                          onClick={() => openBlogImage(draft.cover_image ?? "")}
+                          title="Open image"
+                          type="button"
+                        >
+                          <ArrowUpRight size={14} />
+                        </button>
+                        <button
+                          aria-label="Copy cover image URL"
+                          className="admin-icon-button"
+                          onClick={() => void copyBlogImageUrl(draft.cover_image ?? "")}
+                          title="Copy URL"
+                          type="button"
+                        >
+                          <Copy size={13} />
+                        </button>
+                        <button
+                          aria-label="Clear cover image"
+                          className="admin-icon-button admin-blog-media-clear"
+                          onClick={() => setCoverImage(null)}
+                          title="Clear cover"
+                          type="button"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="admin-media-empty-slot admin-blog-cover-empty">
+                      {coverUploading ? <LoaderCircle className="admin-spinning" size={18} /> : <ImagePlus size={19} />}
+                      <span>{coverUploading ? "Uploading image…" : "No cover image selected"}</span>
+                      <div>
+                        <button
+                          aria-label="Upload cover image"
+                          disabled={coverUploading}
+                          onClick={() => coverFileInputRef.current?.click()}
+                          title="Upload image"
+                          type="button"
+                        >
+                          <CloudUpload size={14} />
+                        </button>
+                        <button
+                          aria-label="Choose cover from Media Library"
+                          onClick={() => onBrowseMedia((reference) => setCoverImage(reference))}
+                          title="Choose from Media Library"
+                          type="button"
+                        >
+                          <FileImage size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <div className="admin-media-url-entry admin-blog-cover-url-entry">
+                    <input
+                      aria-label="Cover image URL or local path"
+                      className="admin-media-url-input"
+                      onChange={(event) => setCoverUrlInput(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          setCoverImage(coverUrlInput);
+                        }
+                      }}
+                      placeholder="HTTPS image URL or /images/blog/…"
+                      value={coverUrlInput}
+                    />
+                    <button
+                      aria-label="Apply cover image URL"
+                      onClick={() => setCoverImage(coverUrlInput)}
+                      title="Use URL"
+                      type="button"
+                    >
+                      <Check size={14} />
+                    </button>
+                  </div>
+                  {coverUploading && <small className="admin-field-hint">Uploading to project-media…</small>}
+                </div>
                 <label className="admin-field">
                   <span className="admin-field-label">Tags</span>
                   <input
@@ -3201,8 +3607,23 @@ function BlogWorkspace({
                     <span className="admin-field-label">Content · Markdown · {language.toUpperCase()}</span>
                     <textarea
                       className="admin-textarea admin-blog-content"
-                      onChange={(event) => updateLocalized("content", event.target.value)}
+                      onChange={(event) => {
+                        markdownSelectionRef.current = {
+                          language,
+                          start: event.currentTarget.selectionStart,
+                          end: event.currentTarget.selectionEnd,
+                        };
+                        updateLocalized("content", event.target.value);
+                      }}
+                      onSelect={(event) => {
+                        markdownSelectionRef.current = {
+                          language,
+                          start: event.currentTarget.selectionStart,
+                          end: event.currentTarget.selectionEnd,
+                        };
+                      }}
                       placeholder="Write your post in Markdown…"
+                      ref={markdownTextareaRef}
                       value={draft.content[language]}
                     />
                   </label>
@@ -3213,6 +3634,99 @@ function BlogWorkspace({
                     </div>
                   </div>
                 </div>
+                <section aria-label="Post media images" className="admin-blog-post-media">
+                  <header className="admin-blog-post-media-header">
+                    <div>
+                      <span className="admin-field-label">Post Media / Images</span>
+                      <small>Images linked in EN or ZH content.</small>
+                    </div>
+                    <div className="admin-blog-media-actions">
+                      <input
+                        accept={acceptedBlogImageTypes}
+                        className="admin-hidden-file-input"
+                        multiple
+                        onChange={(event) => {
+                          void uploadContentImages(event.target.files);
+                          event.target.value = "";
+                        }}
+                        ref={contentFileInputRef}
+                        type="file"
+                      />
+                      <button
+                        className="admin-button admin-button-quiet"
+                        disabled={contentUploading}
+                        onClick={() => contentFileInputRef.current?.click()}
+                        type="button"
+                      >
+                        {contentUploading
+                          ? <LoaderCircle className="admin-spinning" size={13} />
+                          : <CloudUpload size={13} />}
+                        Upload images
+                      </button>
+                      <button
+                        className="admin-button admin-button-quiet"
+                        onClick={() => onBrowseMedia((reference) => {
+                          const name = reference.split("/").filter(Boolean).pop() || "Image";
+                          insertBlogImages([{ url: reference, alt: name }]);
+                        })}
+                        type="button"
+                      >
+                        <FileImage size={13} /> Media Library
+                      </button>
+                    </div>
+                  </header>
+                  {imagesInDraft.length > 0 ? (
+                    <div className="admin-blog-image-grid">
+                      {imagesInDraft.map((image) => (
+                        <article className="admin-blog-image-item" key={image.url}>
+                          <div className="admin-media-card">
+                            <BlogImageThumbnail alt={image.alt} url={image.url} />
+                          </div>
+                          <div className="admin-blog-image-details">
+                            <strong>{image.alt || "Blog image"}</strong>
+                            <span>{image.languages.map((item) => item.toUpperCase()).join(" · ")}</span>
+                            <small title={image.url}>{image.url}</small>
+                          </div>
+                          <div className="admin-blog-media-actions">
+                            <button
+                              aria-label="Open full-size blog image"
+                              className="admin-icon-button"
+                              onClick={() => openBlogImage(image.url)}
+                              title="Open image"
+                              type="button"
+                            >
+                              <ArrowUpRight size={14} />
+                            </button>
+                            <button
+                              aria-label="Copy blog image URL"
+                              className="admin-icon-button"
+                              onClick={() => void copyBlogImageUrl(image.url)}
+                              title="Copy URL"
+                              type="button"
+                            >
+                              <Copy size={13} />
+                            </button>
+                            <button
+                              aria-label="Remove image from article content"
+                              className="admin-icon-button admin-blog-media-clear"
+                              onClick={() => removeBlogImage(image.url)}
+                              title="Remove from content"
+                              type="button"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="admin-blog-image-empty">
+                      <ImagePlus size={17} />
+                      <span>No images in the EN or ZH article content yet.</span>
+                    </div>
+                  )}
+                  {mediaMessage && <small className="admin-blog-media-message" role="status">{mediaMessage}</small>}
+                </section>
               </div>
             </div>
           </form>
@@ -3282,7 +3796,7 @@ export function AdminPage() {
   const [search, setSearch] = useState(restored?.search ?? "");
   const [selectedKey, setSelectedKey] = useState<string | null>(restored?.selectedKey ?? null);
   const [editor, setEditor] = useState<EditorState | null>(restored?.editor ?? null);
-  const [mediaPicker, setMediaPicker] = useState<((reference: string) => void) | null>(null);
+  const [mediaPicker, setMediaPicker] = useState<MediaPickerState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
   const [commitPromptOpen, setCommitPromptOpen] = useState(false);
@@ -3850,6 +4364,22 @@ export function AdminPage() {
   };
 
   const logout = () => {
+    const savedBlogMedia = readSessionJson<{ uploadedMedia?: BlogUploadedMedia[] }>(
+      ADMIN_BLOG_DRAFT_STORAGE_KEY,
+    )?.uploadedMedia ?? [];
+    const blogMediaPaths = savedBlogMedia
+      .filter((media) => media && typeof media.path === "string")
+      .map(({ path }) => path);
+    if (blogMediaPaths.length > 0) {
+      void adminRequest("/api/admin/media/cleanup", {
+        method: "POST",
+        body: { paths: blogMediaPaths },
+      }).catch((caught) => {
+        setLoginError(
+          `Unable to clean up unsaved blog media: ${caught instanceof Error ? caught.message : String(caught)}`,
+        );
+      });
+    }
     clearAdminWorkspaceState();
     setAuthenticated(false);
     setPassword("");
@@ -4360,9 +4890,11 @@ export function AdminPage() {
 
   const uploadPendingFiles = async (
     references: Set<string>,
+    uploads: Map<string, PendingUpload> = pendingUploads,
+    cleanupOnFailure = true,
   ): Promise<string[]> => {
     const entries = [...references].map((reference) => {
-      const upload = pendingUploads.get(reference);
+      const upload = uploads.get(reference);
       if (!upload) throw new Error("A pending media file is no longer available.");
       return upload;
     });
@@ -4413,7 +4945,7 @@ export function AdminPage() {
       Array.from({ length: Math.min(3, entries.length) }, () => worker()),
     );
     if (failures.length > 0) {
-      if (attemptedPaths.size > 0) {
+      if (cleanupOnFailure && attemptedPaths.size > 0) {
         try {
           await adminRequest("/api/admin/media/cleanup", {
             method: "POST",
@@ -4428,6 +4960,57 @@ export function AdminPage() {
       throw new Error(failures.join("\n"));
     }
     return [...uploadedPaths];
+  };
+
+  const uploadBlogImages = async (files: FileList): Promise<BlogUploadedMedia[]> => {
+    const uploads = new Map<string, PendingUpload>();
+    const uploadedMedia: BlogUploadedMedia[] = [];
+    try {
+      for (const file of Array.from(files)) {
+        if (!/\.(?:avif|gif|jpe?g|png|webp)$/i.test(file.name)) {
+          throw new Error(`${file.name} is not a supported blog image. Use JPG, PNG, GIF, WebP, or AVIF.`);
+        }
+        const prepared = await adminRequest<{
+          path: string;
+          publicUrl: string;
+          contentType: string;
+        }>("/api/admin/media/prepare", {
+          method: "POST",
+          body: { name: file.name },
+        });
+        const reference = `${pendingPrefix}${createUuid()}`;
+        uploads.set(reference, {
+          file,
+          path: prepared.path,
+          publicUrl: prepared.publicUrl,
+          contentType: prepared.contentType,
+        });
+        uploadedMedia.push({
+          name: file.name,
+          path: prepared.path,
+          url: prepared.publicUrl,
+        });
+      }
+      if (uploads.size > 0) {
+        await uploadPendingFiles(new Set(uploads.keys()), uploads, false);
+      }
+      return uploadedMedia;
+    } catch (caught) {
+      const paths = [...uploads.values()].map(({ path }) => path);
+      if (paths.length > 0) {
+        try {
+          await adminRequest("/api/admin/media/cleanup", {
+            method: "POST",
+            body: { paths },
+          });
+        } catch (cleanupError) {
+          throw new Error(
+            `${caught instanceof Error ? caught.message : String(caught)}\nStorage cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
+          );
+        }
+      }
+      throw caught;
+    }
   };
 
   const commit = async (): Promise<boolean> => {
@@ -5455,6 +6038,8 @@ export function AdminPage() {
                     setBlogPosts((current) => current.filter((post) => post.id !== id));
                     setNotice("Blog post deleted");
                   }}
+                  onBrowseMedia={(onPick) => setMediaPicker({ onSelect: onPick, imagesOnly: true })}
+                  onUploadImages={uploadBlogImages}
                 />
               ) : section === "media" ? (
                 selectedMedia ? (
@@ -5480,7 +6065,7 @@ export function AdminPage() {
                     contributors={availableContributors}
                     onCreateContributor={createContributor}
                     onChange={(record) => saveRecord("projects", editor.key, editor.operation, record)}
-                    onBrowseMedia={(onPick) => setMediaPicker(() => onPick)}
+                    onBrowseMedia={(onPick) => setMediaPicker({ onSelect: onPick, imagesOnly: false })}
                     onRenameKeyword={renameProjectKeyword}
                     onDeleteKeyword={deleteProjectKeyword}
                     onRenameFramework={renameProjectFramework}
@@ -5731,10 +6316,11 @@ export function AdminPage() {
           pendingUploads={pendingUploads}
           onQueueUpload={prepareUploads}
           onSelect={(reference) => {
-            mediaPicker(reference);
+            mediaPicker.onSelect(reference);
             setMediaPicker(null);
           }}
           onClose={() => setMediaPicker(null)}
+          imagesOnly={mediaPicker.imagesOnly}
         />
       )}
       {authenticated && toastMessage && createPortal(
