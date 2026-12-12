@@ -29,4 +29,9 @@
 
 Live contribution trends across my public GitHub repositories:
 
-![GitHub contribution activity](https://github-profile-summary-cards.vercel.app/api/cards/profile-details?username=neveerlabs&theme=github)
+<p align="center">
+  <img
+    src="https://github-profile-summary-cards.vercel.app/api/cards/profile-details?username=neveerlabs&theme=github"
+    alt="GitHub contribution activity"
+  />
+</p>

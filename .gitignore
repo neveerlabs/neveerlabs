@@ -19,10 +19,27 @@ dist-ssr/
 .wrangler/
 coverage/
 *.tsbuildinfo
+playwright-report/
+test-results/
+storybook-static/
 
 # Local Supabase CLI state
 supabase/.temp/
 supabase/.branches/
+
+# Local credentials and private keys
+.npmrc
+.netrc
+.aws/
+.firebase/
+credentials.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
 
 # Logs
 *.log
@@ -32,8 +49,14 @@ pnpm-debug.log*
 
 # Editor and operating-system files
 .idea/
+.history/
+.vscode-test/
 .DS_Store
 Thumbs.db
+desktop.ini
+*~
+*.swp
+*.swo
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json

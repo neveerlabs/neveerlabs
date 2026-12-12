@@ -2726,6 +2726,60 @@ function formatPublishedAt(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
+const ADMIN_WORKSPACE_STORAGE_KEY = "neverlabs-admin-workspace-v1";
+const ADMIN_BLOG_DRAFT_STORAGE_KEY = "neverlabs-admin-blog-draft-v1";
+
+interface AdminWorkspaceSnapshot {
+  section: SectionName;
+  expandedSections: Record<"projects" | "contributors", boolean>;
+  expandedMedia: boolean;
+  expandedProjects: string[];
+  sidebarWidth: number;
+  sidebarOpen: boolean;
+  selectedKey: string | null;
+  selectedMediaPath: string | null;
+  search: string;
+  staged: Array<[string, StagedChange]>;
+  stagedMediaDeletions: string[];
+  pendingUploads: Array<{ path: string; publicUrl: string; contentType: string }>;
+  editor: EditorState | null;
+  panelScrollTop: number;
+  blogScrollTop: number;
+}
+
+function readSessionJson<T>(key: string): T | null {
+  try {
+    const value = window.sessionStorage.getItem(key);
+    return value ? JSON.parse(value) as T : null;
+  } catch {
+    return null;
+  }
+}
+
+function readAdminWorkspaceSnapshot(): AdminWorkspaceSnapshot | null {
+  return readSessionJson<AdminWorkspaceSnapshot>(ADMIN_WORKSPACE_STORAGE_KEY);
+}
+
+function writeAdminWorkspaceSnapshot(snapshot: AdminWorkspaceSnapshot): void {
+  try {
+    window.sessionStorage.setItem(
+      ADMIN_WORKSPACE_STORAGE_KEY,
+      JSON.stringify(snapshot),
+    );
+  } catch {
+    // Workspace recovery is best-effort and must never interrupt admin security.
+  }
+}
+
+function clearAdminWorkspaceState(): void {
+  try {
+    window.sessionStorage.removeItem(ADMIN_WORKSPACE_STORAGE_KEY);
+    window.sessionStorage.removeItem(ADMIN_BLOG_DRAFT_STORAGE_KEY);
+  } catch {
+    // Security logout must continue even if sessionStorage is unavailable.
+  }
+}
+
 function newBlogPostDraft(): BlogPostDraft {
   return {
     slug: "",
@@ -2757,13 +2811,38 @@ function BlogWorkspace({
   onSaved: (post: BlogPost) => void;
   onDeleted: (id: string) => void;
 }) {
-  const [draft, setDraft] = useState<BlogPostDraft | null>(null);
-  const [language, setLanguage] = useState<Language>("en");
+  const restoredBlog = useMemo(
+    () => readSessionJson<{ draft: BlogPostDraft | null; language: Language }>(
+      ADMIN_BLOG_DRAFT_STORAGE_KEY,
+    ),
+    [],
+  );
+  const [draft, setDraft] = useState<BlogPostDraft | null>(
+    () => restoredBlog?.draft ?? null,
+  );
+  const [language, setLanguage] = useState<Language>(
+    () => restoredBlog?.language === "zh" ? "zh" : "en",
+  );
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
   const searchTerm = search.trim().toLocaleLowerCase();
+
+  useEffect(() => {
+    try {
+      if (draft) {
+        window.sessionStorage.setItem(
+          ADMIN_BLOG_DRAFT_STORAGE_KEY,
+          JSON.stringify({ draft, language }),
+        );
+      } else {
+        window.sessionStorage.removeItem(ADMIN_BLOG_DRAFT_STORAGE_KEY);
+      }
+    } catch {
+      // Draft recovery is best-effort and must not block editing.
+    }
+  }, [draft, language]);
   const filteredPosts = posts.filter((post) =>
     !searchTerm ||
     [
@@ -3150,20 +3229,23 @@ function BlogWorkspace({
 }
 
 export function AdminPage() {
-  const [section, setSection] = useState<SectionName>("projects");
-  const [expandedSections, setExpandedSections] = useState<Record<"projects" | "contributors", boolean>>({
-    projects: true,
-    contributors: true,
-  });
-  const [expandedMedia, setExpandedMedia] = useState(false);
-  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
+  const initialWorkspace = useRef(readAdminWorkspaceSnapshot());
+  const restored = initialWorkspace.current;
+  const [section, setSection] = useState<SectionName>(restored?.section ?? "projects");
+  const [expandedSections, setExpandedSections] = useState<Record<"projects" | "contributors", boolean>>(
+    restored?.expandedSections ?? { projects: true, contributors: true },
+  );
+  const [expandedMedia, setExpandedMedia] = useState(restored?.expandedMedia ?? false);
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(
+    new Set(restored?.expandedProjects ?? []),
+  );
   const [draggingProjectKey, setDraggingProjectKey] = useState<string | null>(null);
   const [projectDropTarget, setProjectDropTarget] = useState<{
     key: string;
     after: boolean;
   } | null>(null);
-  const [sidebarWidth, setSidebarWidth] = useState(272);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(restored?.sidebarWidth ?? 272);
+  const [sidebarOpen, setSidebarOpen] = useState(restored?.sidebarOpen ?? true);
   const [authenticated, setAuthenticated] = useState(false);
   const [initializing, setInitializing] = useState(true);
   const [password, setPassword] = useState("");
@@ -3180,20 +3262,26 @@ export function AdminPage() {
   const [blogPosts, setBlogPosts] = useState<BlogPost[]>([]);
   const [blogLoading, setBlogLoading] = useState(false);
   const [blogError, setBlogError] = useState("");
-  const [staged, setStaged] = useState<Map<string, StagedChange>>(new Map());
+  const [staged, setStaged] = useState<Map<string, StagedChange>>(
+    new Map(restored?.staged ?? []),
+  );
   const [pendingUploads, setPendingUploads] = useState<Map<string, PendingUpload>>(new Map());
   const [mediaAssets, setMediaAssets] = useState<StorageMediaFile[] | null>(null);
   const [mediaLibraryLoading, setMediaLibraryLoading] = useState(false);
   const [mediaLibraryError, setMediaLibraryError] = useState("");
-  const [selectedMediaPath, setSelectedMediaPath] = useState<string | null>(null);
+  const [selectedMediaPath, setSelectedMediaPath] = useState<string | null>(
+    restored?.selectedMediaPath ?? null,
+  );
   const { copiedItem: copiedMediaPath, markCopied: markMediaPathCopied } =
     useCopiedItem<string>();
   const [mediaDeleteTarget, setMediaDeleteTarget] = useState<StorageMediaFile | null>(null);
-  const [stagedMediaDeletions, setStagedMediaDeletions] = useState<Set<string>>(new Set());
+  const [stagedMediaDeletions, setStagedMediaDeletions] = useState<Set<string>>(
+    new Set(restored?.stagedMediaDeletions ?? []),
+  );
   const [retryMediaDeletions, setRetryMediaDeletions] = useState<Set<string>>(new Set());
-  const [search, setSearch] = useState("");
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [editor, setEditor] = useState<EditorState | null>(null);
+  const [search, setSearch] = useState(restored?.search ?? "");
+  const [selectedKey, setSelectedKey] = useState<string | null>(restored?.selectedKey ?? null);
+  const [editor, setEditor] = useState<EditorState | null>(restored?.editor ?? null);
   const [mediaPicker, setMediaPicker] = useState<((reference: string) => void) | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
@@ -3201,6 +3289,119 @@ export function AdminPage() {
   const [commitOutcomeUnknown, setCommitOutcomeUnknown] = useState(false);
   const changeReviewRef = useRef<HTMLDetailsElement>(null);
   const toastCopyTimer = useRef<number | null>(null);
+  const restoredLocalUploadCount = restored?.pendingUploads.length ?? 0;
+  const [uploadReSelectionNoticeShown, setUploadReSelectionNoticeShown] = useState(
+    restoredLocalUploadCount > 0,
+  );
+  const latestWorkspaceRef = useRef({
+    section,
+    expandedSections,
+    expandedMedia,
+    expandedProjects,
+    sidebarWidth,
+    sidebarOpen,
+    selectedKey,
+    selectedMediaPath,
+    search,
+    staged,
+    stagedMediaDeletions,
+    pendingUploads,
+    editor,
+  });
+
+  useEffect(() => {
+    latestWorkspaceRef.current = {
+      section,
+      expandedSections,
+      expandedMedia,
+      expandedProjects,
+      sidebarWidth,
+      sidebarOpen,
+      selectedKey,
+      selectedMediaPath,
+      search,
+      staged,
+      stagedMediaDeletions,
+      pendingUploads,
+      editor,
+    };
+  }, [
+    section,
+    expandedSections,
+    expandedMedia,
+    expandedProjects,
+    sidebarWidth,
+    sidebarOpen,
+    selectedKey,
+    selectedMediaPath,
+    search,
+    staged,
+    stagedMediaDeletions,
+    pendingUploads,
+    editor,
+  ]);
+
+  const saveAdminWorkspaceSnapshot = useCallback(() => {
+    const current = latestWorkspaceRef.current;
+    writeAdminWorkspaceSnapshot({
+      section: current.section,
+      expandedSections: current.expandedSections,
+      expandedMedia: current.expandedMedia,
+      expandedProjects: [...current.expandedProjects],
+      sidebarWidth: current.sidebarWidth,
+      sidebarOpen: current.sidebarOpen,
+      selectedKey: current.selectedKey,
+      selectedMediaPath: current.selectedMediaPath,
+      search: current.search,
+      staged: [...current.staged.entries()],
+      stagedMediaDeletions: [...current.stagedMediaDeletions],
+      pendingUploads: [...current.pendingUploads.values()].map((upload) => ({
+        path: upload.path,
+        publicUrl: upload.publicUrl,
+        contentType: upload.contentType,
+      })),
+      editor: current.editor,
+      panelScrollTop: document.querySelector(".admin-detail-panel")?.scrollTop ?? 0,
+      blogScrollTop: document.querySelector(".admin-blog-editor-scroll")?.scrollTop ?? 0,
+    });
+  }, []);
+
+  useEffect(() => {
+    saveAdminWorkspaceSnapshot();
+  }, [
+    section,
+    expandedSections,
+    expandedMedia,
+    expandedProjects,
+    sidebarWidth,
+    sidebarOpen,
+    selectedKey,
+    selectedMediaPath,
+    search,
+    staged,
+    stagedMediaDeletions,
+    pendingUploads,
+    editor,
+    saveAdminWorkspaceSnapshot,
+  ]);
+
+  useEffect(() => {
+    if (!restored) return;
+    window.requestAnimationFrame(() => {
+      const panel = document.querySelector<HTMLElement>(".admin-detail-panel");
+      if (panel) panel.scrollTop = restored.panelScrollTop ?? 0;
+      const blogScroll = document.querySelector<HTMLElement>(".admin-blog-editor-scroll");
+      if (blogScroll) blogScroll.scrollTop = restored.blogScrollTop ?? 0;
+    });
+  }, [restored]);
+
+  useEffect(() => {
+    if (!uploadReSelectionNoticeShown) return;
+    setNotice(
+      "Local upload files were not kept after locking. Select them again before committing.",
+    );
+    setUploadReSelectionNoticeShown(false);
+  }, [uploadReSelectionNoticeShown]);
   const toastMessage = (error || notice)
     .replace(/\s+/g, " ")
     .trim()
@@ -3341,6 +3542,7 @@ export function AdminPage() {
         setInitializing(false);
       });
     const handleForcedLock = () => {
+        saveAdminWorkspaceSnapshot();
       setAuthenticated(false);
       setPassword("");
       setLoginError("Session expired. Enter the password again.");
@@ -3351,7 +3553,7 @@ export function AdminPage() {
       active = false;
       window.removeEventListener("neverlabs-admin-locked", handleForcedLock);
     };
-  }, []);
+  }, [saveAdminWorkspaceSnapshot]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -3359,6 +3561,7 @@ export function AdminPage() {
     const lockWhenHidden = () => {
       if (document.visibilityState !== "hidden" || locking) return;
       locking = true;
+      saveAdminWorkspaceSnapshot();
       setAuthenticated(false);
       setPassword("");
       setLoginError("This tab was hidden. Enter the password again to continue.");
@@ -3375,7 +3578,7 @@ export function AdminPage() {
     };
     document.addEventListener("visibilitychange", lockWhenHidden);
     return () => document.removeEventListener("visibilitychange", lockWhenHidden);
-  }, [authenticated]);
+  }, [authenticated, saveAdminWorkspaceSnapshot]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -3647,6 +3850,7 @@ export function AdminPage() {
   };
 
   const logout = () => {
+    clearAdminWorkspaceState();
     setAuthenticated(false);
     setPassword("");
     setLoginError("");
