@@ -20,6 +20,9 @@ import { AdminPage } from "./pages/AdminPage";
 import { ErrorPage } from "./pages/ErrorPage";
 import { BlogPage } from "./pages/BlogPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
+import { PrivacyPage } from "./pages/PrivacyPage";
+import { TermsPage } from "./pages/TermsPage";
+import { HelpCenterPage } from "./pages/HelpCenterPage";
 import {
   ProjectDetailPage,
   ProjectReleaseDetailPage,
@@ -46,16 +49,6 @@ type PageNavigationHandler = (
 ) => void;
 
 const languageStorageKey = "language";
-
-function isUnderDevelopmentPage(
-  page: Page,
-): page is "privacy" | "terms" | "help" {
-  return (
-    page === "privacy" ||
-    page === "terms" ||
-    page === "help"
-  );
-}
 
 const slideDirections = [
   {
@@ -327,9 +320,9 @@ const pageTitles: Record<Language, Record<Page, string>> = {
     "project-detail": "Project — neverlabs",
     "project-releases": "Project releases — neverlabs",
     blog: "Blog — neverlabs",
-    privacy: "Privacy — neverlabs",
-    terms: "Terms — neverlabs",
-    help: "Help center — neverlabs",
+    privacy: "Privacy Policy — neverlabs",
+    terms: "Terms of Service — neverlabs",
+    help: "Help Center — neverlabs",
     "not-found": "Page not found — neverlabs",
   },
   zh: {
@@ -339,8 +332,8 @@ const pageTitles: Record<Language, Record<Page, string>> = {
     "project-detail": "项目 — neverlabs",
     "project-releases": "项目版本 — neverlabs",
     blog: "博客 — neverlabs",
-    privacy: "隐私 — neverlabs",
-    terms: "条款 — neverlabs",
+    privacy: "隐私政策 — neverlabs",
+    terms: "服务条款 — neverlabs",
     help: "帮助中心 — neverlabs",
     "not-found": "页面未找到 — neverlabs",
   },
@@ -456,16 +449,22 @@ const pageCopy: Record<
       description: ["This section is still under development."],
     },
     privacy: {
-      title: "Privacy",
-      description: ["This section is still under development."],
+      title: "Privacy Policy",
+      description: [
+        "Learn what information Neverlabs processes, how it is used, and the choices available to you.",
+      ],
     },
     terms: {
-      title: "Terms",
-      description: ["This section is still under development."],
+      title: "Terms of Service",
+      description: [
+        "Read the terms for using the Neverlabs website, project releases, and public resources.",
+      ],
     },
     help: {
-      title: "Help center",
-      description: ["This section is still under development."],
+      title: "Help Center",
+      description: [
+        "Find answers about Neverlabs projects, releases, privacy, and getting in touch.",
+      ],
     },
   },
   zh: {
@@ -481,16 +480,22 @@ const pageCopy: Record<
       description: ["此部分仍在开发中。"],
     },
     privacy: {
-      title: "隐私",
-      description: ["此部分仍在开发中。"],
+      title: "隐私政策",
+      description: [
+        "了解 Neverlabs 会处理哪些信息、如何使用这些信息，以及您可以作出的选择。",
+      ],
     },
     terms: {
-      title: "条款",
-      description: ["此部分仍在开发中。"],
+      title: "服务条款",
+      description: [
+        "了解使用 Neverlabs 网站、项目发行文件和公开资源时适用的条款。",
+      ],
     },
     help: {
       title: "帮助中心",
-      description: ["此部分仍在开发中。"],
+      description: [
+        "查找有关 Neverlabs 项目、发行文件、隐私和联系方式的解答。",
+      ],
     },
   },
 };
@@ -987,8 +992,6 @@ function PageSections({
   onBlogNavigate: (slug: string) => void;
   onBlogBack: () => void;
 }) {
-  const sectionClass =
-    "mx-auto flex min-h-[calc(100vh-88px)] w-full max-w-4xl -translate-y-8 flex-col items-center justify-center px-5 py-10 text-center md:min-h-[calc(100vh-95px)] md:-translate-y-10 md:px-8 md:py-24";
   const isProjectContentPage =
     page === "projects" ||
     page === "project-detail" ||
@@ -1079,50 +1082,19 @@ function PageSections({
     );
   }
 
-  const text = pageCopy[language][page];
-
-  if (isUnderDevelopmentPage(page)) {
-    return (
-      <section
-        aria-label={text.title}
-        className="under-development-page-section mx-auto flex min-h-[calc(100vh-190px)] w-full max-w-3xl items-center justify-center px-5 py-16 text-center md:min-h-[calc(100vh-200px)]"
-      >
-        <p className="text-xl font-medium text-[#76777c] md:text-2xl">
-          {text.description.join(" ")}
-        </p>
-      </section>
-    );
+  if (page === "privacy") {
+    return <PrivacyPage language={language} onNavigate={onNavigate} />;
   }
 
-  return (
-    <div className="home-content w-full bg-[#faf9f8]">
-      <section aria-labelledby="page-title" className={sectionClass}>
-        <h1
-          id="page-title"
-          className={page === "blog"
-            ? "max-w-4xl text-xl font-semibold tracking-tight text-[#22242b] md:text-2xl"
-            : "max-w-4xl text-4xl font-bold tracking-tight text-[#22242b] md:text-6xl"}
-        >
-          {text.title}
-        </h1>
-        {text.description.map((line) => (
-          <p
-            className={page === "blog"
-              ? "mt-2 max-w-3xl text-center text-sm leading-5 text-[#76777c] md:mt-3 md:text-base md:leading-6"
-              : "mt-5 max-w-3xl text-lg leading-relaxed text-[#9a9ba0] md:mt-6 md:text-xl"}
-            key={line}
-          >
-            {line}
-          </p>
-        ))}
-        {text.emptyState && (
-          <p className="mt-8 rounded-full border border-[#e6e5e3] bg-white px-5 py-2 text-sm text-[#76777c]">
-            {text.emptyState}
-          </p>
-        )}
-      </section>
-    </div>
-  );
+  if (page === "terms") {
+    return <TermsPage language={language} onNavigate={onNavigate} />;
+  }
+
+  if (page === "help") {
+    return <HelpCenterPage language={language} onNavigate={onNavigate} />;
+  }
+
+  return null;
 }
 
 function PortfolioApp() {
@@ -1237,7 +1209,8 @@ function PortfolioApp() {
                 ? language === "en"
                   ? "Ideas, experiments, and notes on building useful software."
                   : "关于构建实用软件的想法、实验与记录。"
-                : isUnderDevelopmentPage(currentPage)
+                : currentPage === "privacy" || currentPage === "terms" ||
+                    currentPage === "help"
                   ? pageCopy[language][currentPage].description.join(" ")
                   : "";
     const canonicalPath = getLocalizedPath(
@@ -1673,6 +1646,9 @@ function PortfolioApp() {
     currentPage === "projects" && "page-projects",
     currentPage === "about" && "page-about",
     currentPage === "blog" && "page-blog",
+    currentPage === "privacy" && "page-privacy",
+    currentPage === "terms" && "page-terms",
+    currentPage === "help" && "page-help",
     currentPage === "not-found" && "page-error",
   ]
     .filter(Boolean)
