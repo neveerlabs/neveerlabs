@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import type { Project } from "./types/projects";
 import { projectSlug, releaseVersionPath } from "./utils/projectSlug";
+import { plainMarkdownText } from "./utils/markdownText";
 import { AdminPage } from "./pages/AdminPage";
 import { ErrorPage } from "./pages/ErrorPage";
 import { BlogPage } from "./pages/BlogPage";
@@ -48,6 +49,7 @@ type PageNavigationHandler = (
   event: MouseEvent<HTMLAnchorElement>,
   page: Page,
   projectName?: string,
+  releaseVersion?: string,
 ) => void;
 
 const languageStorageKey = "language";
@@ -256,8 +258,15 @@ type HomePageCopy = {
   heroNameFirst: string;
   heroNameLast: string;
   intro: string;
-  blog: string;
-  openBlog: string;
+  recentReleases: string;
+  releasesDescription: string;
+  viewAllProjects: string;
+  viewRelease: string;
+  latestRelease: string;
+  preRelease: string;
+  noRecentReleases: string;
+  releaseLoadError: string;
+  loadingReleases: string;
   badge: {
     role: string;
     specialtyLabel: string;
@@ -278,8 +287,15 @@ const homeCopy: Record<Language, HomePageCopy> = {
     heroNameLast: "Al Farizi",
     intro:
       "I explore ideas and engineer software through Neverlabs. I build web and mobile applications alongside practical tools that turn useful ideas into reality.",
-    blog: "Blog",
-    openBlog: "Open blog",
+    recentReleases: "Recent releases",
+    releasesDescription: "The newest updates across projects.",
+    viewAllProjects: "All projects",
+    viewRelease: "View release",
+    latestRelease: "Latest",
+    preRelease: "Pre-release",
+    noRecentReleases: "No releases have been published yet.",
+    releaseLoadError: "Recent releases could not be loaded.",
+    loadingReleases: "Loading recent releases",
     badge: {
       role: "Software & App Developer",
       specialtyLabel: "SPECIALTY",
@@ -298,8 +314,15 @@ const homeCopy: Record<Language, HomePageCopy> = {
     heroNameLast: "Al Farizi",
     intro:
       "我通过 Neverlabs 探索想法并构建软件，专注于开发 Web 与移动应用程序以及实用的数字工具，把有价值的想法变成现实。",
-    blog: "博客",
-    openBlog: "前往博客",
+    recentReleases: "近期发布",
+    releasesDescription: "各项目最新的版本动态。",
+    viewAllProjects: "查看所有项目",
+    viewRelease: "查看版本",
+    latestRelease: "最新",
+    preRelease: "预发布",
+    noRecentReleases: "目前还没有已发布的版本。",
+    releaseLoadError: "暂时无法加载近期发布。",
+    loadingReleases: "正在加载近期发布",
     badge: {
       role: "软件与应用开发者",
       specialtyLabel: "专业领域",
@@ -816,15 +839,46 @@ function AuroraName({ text }: { text: string }) {
   );
 }
 
+function getRecentProjectReleases(projects: Project[]) {
+  const seenProjects = new Set<string>();
+
+  return projects
+    .filter((project) => project.visibility === "public")
+    .flatMap((project) =>
+      project.changelogs
+        .map((changelog) => ({
+          project,
+          changelog,
+          releasedAt: new Date(changelog.released_at).getTime(),
+        })),
+    )
+    .filter((release) => Number.isFinite(release.releasedAt))
+    .sort((first, second) => second.releasedAt - first.releasedAt)
+    .filter(({ project }) => {
+      if (seenProjects.has(project.id)) return false;
+      seenProjects.add(project.id);
+      return true;
+    })
+    .slice(0, 3);
+}
+
 function HomePage({
   language,
   onNavigate,
+  projects,
+  projectsLoading,
+  projectsError,
 }: {
   language: Language;
   onNavigate: PageNavigationHandler;
+  projects: Project[];
+  projectsLoading: boolean;
+  projectsError: string | null;
 }) {
   const text = homeCopy[language];
-  const blogHref = getLocalizedPath(language, "blog");
+  const projectsHref = getLocalizedPath(language, "projects");
+  const recentReleases = getRecentProjectReleases(projects);
+  const dateLocale = language === "zh" ? "zh-CN" : "en-US";
 
   return (
     <div className="pb-6 md:pb-8">
@@ -874,18 +928,115 @@ function HomePage({
       </div>
 
       <div className="home-content-frame">
-        <section className="mt-6 pt-4 md:mt-8 md:pt-5">
-          <div className="flex items-center justify-between gap-4">
-            <h2 className="text-base font-medium text-[#22242b]">{text.blog}</h2>
+        <section
+          aria-labelledby="home-releases-title"
+          aria-busy={projectsLoading}
+          className="home-releases-section"
+        >
+          <div className="home-releases-heading">
+            <div>
+              <h2 id="home-releases-title">{text.recentReleases}</h2>
+              <p className="home-releases-intro">{text.releasesDescription}</p>
+            </div>
             <a
-              className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-[#22242b]"
-              href={blogHref}
-              onClick={(event) => onNavigate(event, "blog")}
+              className="home-releases-all"
+              href={projectsHref}
+              onClick={(event) => onNavigate(event, "projects")}
             >
-              {text.openBlog}
-              <ArrowUpRight size={15} strokeWidth={1.7} />
+              {text.viewAllProjects}
+              <ArrowUpRight size={16} strokeWidth={1.7} />
             </a>
           </div>
+
+          {projectsLoading ? (
+            <div
+              aria-label={text.loadingReleases}
+              className="home-releases-loading"
+              role="status"
+            >
+              {Array.from({ length: 3 }, (_, index) => (
+                <div className="home-release-skeleton" key={index}>
+                  <span />
+                  <span />
+                </div>
+              ))}
+            </div>
+          ) : projectsError ? (
+            <p className="home-releases-message" role="status">
+              {text.releaseLoadError}
+            </p>
+          ) : recentReleases.length > 0 ? (
+            <ol className="home-release-list">
+              {recentReleases.map(({ project, changelog }) => {
+                const releaseHref = getLocalizedPath(
+                  language,
+                  "project-releases",
+                  project.name,
+                  changelog.version,
+                );
+                const summary =
+                  plainMarkdownText(changelog.description[language]) ||
+                  changelog.title ||
+                  project.description[language];
+                const versionLabel = changelog.version
+                  .toLowerCase()
+                  .startsWith("v")
+                  ? changelog.version
+                  : `v${changelog.version}`;
+                const statusLabel =
+                  changelog.release === "latest"
+                    ? text.latestRelease
+                    : changelog.release === "pre-release"
+                      ? text.preRelease
+                      : null;
+
+                return (
+                  <li className="home-release-row" key={project.id}>
+                    <span aria-hidden="true" className="home-release-marker" />
+                    <div className="home-release-main">
+                      <h3>{project.name}</h3>
+                      <div className="home-release-meta">
+                        {statusLabel && (
+                          <span
+                            className={`home-release-status home-release-status--${changelog.release}`}
+                          >
+                            {statusLabel}
+                          </span>
+                        )}
+                        <span className="home-release-version">{versionLabel}</span>
+                        <span aria-hidden="true" className="home-release-separator">·</span>
+                        <time dateTime={changelog.released_at}>
+                          {new Intl.DateTimeFormat(dateLocale, {
+                            year: "numeric",
+                            month: "short",
+                            day: "numeric",
+                          }).format(new Date(changelog.released_at))}
+                        </time>
+                      </div>
+                      <p>{summary}</p>
+                    </div>
+                    <a
+                      className="home-release-link"
+                      href={releaseHref}
+                      onClick={(event) =>
+                        onNavigate(
+                          event,
+                          "project-releases",
+                          project.name,
+                          changelog.version,
+                        )
+                      }
+                    >
+                      {text.viewRelease}
+                      <ArrowUpRight size={16} strokeWidth={1.7} />
+                    </a>
+                  </li>
+                );
+              })}
+            </ol>
+          ) : (
+            <p className="home-releases-message">{text.noRecentReleases}</p>
+          )}
         </section>
       </div>
     </div>
@@ -1141,7 +1292,15 @@ function PageSections({
   }
 
   if (page === "home") {
-    return <HomePage language={language} onNavigate={onNavigate} />;
+    return (
+      <HomePage
+        language={language}
+        onNavigate={onNavigate}
+        projects={projects}
+        projectsLoading={projectsLoading}
+        projectsError={projectsError}
+      />
+    );
   }
 
   if (page === "projects") {
@@ -1402,13 +1561,14 @@ function PortfolioApp() {
   useEffect(() => {
     const isProjectDetailPage =
       currentPage === "project-detail" || currentPage === "project-releases";
-    if (currentPage !== "projects" && !isProjectDetailPage) {
+    const isProjectListPage = currentPage === "home" || currentPage === "projects";
+    if (!isProjectListPage && !isProjectDetailPage) {
       setProjectsLoading(false);
       setProjectsError(null);
       return;
     }
 
-    if (currentPage === "projects" && hasLoadedProjects.current) {
+    if (isProjectListPage && hasLoadedProjects.current) {
       setProjectsLoading(false);
       setProjectsError(null);
       return;
@@ -1746,6 +1906,7 @@ function PortfolioApp() {
     event: MouseEvent<HTMLAnchorElement>,
     page: Page,
     nextProjectName,
+    nextReleaseVersion,
   ) => {
     if (
       event.button !== 0 ||
@@ -1758,7 +1919,12 @@ function PortfolioApp() {
     }
 
     event.preventDefault();
-    beginNavigation(language, page, nextProjectName ?? null);
+    beginNavigation(
+      language,
+      page,
+      nextProjectName ?? null,
+      nextReleaseVersion ?? null,
+    );
   };
 
   const homeUrl = getLocalizedPath(language, "home");
