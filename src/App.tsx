@@ -3,6 +3,7 @@ import {
   useId,
   useRef,
   useState,
+  type FormEvent,
   type MouseEvent,
   type SVGProps,
 } from "react";
@@ -13,6 +14,7 @@ import {
   Instagram,
   Linkedin,
   Mail,
+  Send,
 } from "lucide-react";
 import type { Project } from "./types/projects";
 import { projectSlug, releaseVersionPath } from "./utils/projectSlug";
@@ -340,92 +342,106 @@ const pageTitles: Record<Language, Record<Page, string>> = {
 };
 
 type AboutPageCopy = {
-  headline: string;
-  narrative: string[];
-  principles: { title: string; description: string }[];
-  focusLabel: string;
-  focusAreas: { title: string; description: string }[];
+  introduction: string;
+  educationTitle: string;
+  education: { institution: string; program: string; status: string }[];
+  skillsTitle: string;
+  skills: string[];
+  contactTitle: string;
+  contactDescription: string;
+  messageFormTitle: string;
+  nameLabel: string;
+  namePlaceholder: string;
+  emailLabel: string;
+  emailPlaceholder: string;
+  messageLabel: string;
+  messagePlaceholder: string;
+  sendMessage: string;
+  sending: string;
+  sendSuccess: string;
+  sendFailed: (reason: string) => string;
 };
 
 const aboutCopy: Record<Language, AboutPageCopy> = {
   en: {
-    headline:
-      "An independent space for exploring ideas and building useful software.",
-    narrative: [
-      "Neverlabs exists to turn curiosity into functional software, useful tools, and digital experiments—without adding unnecessary bloat.",
-      "The work values clarity, thoughtful interfaces, and shipping real things over hype.",
-    ],
-    principles: [
+    introduction:
+      "I’m Muhammad Syalman Al Farizi. Neverlabs is my personal brand, where I publish independent projects and share the work behind them.",
+    educationTitle: "Education",
+    education: [
       {
-        title: "Explore First",
-        description:
-          "Experiment openly with technologies, systems, and ideas before settling into rigid patterns.",
+        institution: "Universitas Pamulang (UNPAM)",
+        program: "Informatics Engineering",
+        status: "Accepted — incoming 2027",
       },
       {
-        title: "Build Useful Things",
-        description:
-          "Focus on practical utility, clean architecture, and software that solves real problems.",
-      },
-      {
-        title: "Keep It Calm",
-        description:
-          "Design interfaces and tools that feel quiet, fast, and intentional—free from visual noise.",
+        institution: "SMK Bumi Riyadhutholibin",
+        program: "Computer & Network Engineering",
+        status: "Graduated in 2026",
       },
     ],
-    focusLabel: "Focus areas",
-    focusAreas: [
-      {
-        title: "Software Engineering",
-        description:
-          "Designing and building reliable web applications, developer utilities, and lightweight tools from concept to deployment.",
-      },
-      {
-        title: "Interface & Product Design",
-        description:
-          "Crafting minimal, responsive user interfaces where typography, spacing, and interaction feel natural.",
-      },
-      {
-        title: "Technical Experiments",
-        description:
-          "Testing ideas around automation, security tooling, and emerging web capabilities through hands-on prototypes.",
-      },
+    skillsTitle: "Personal skills",
+    skills: [
+      "Adaptability",
+      "Teamwork & Collaboration",
+      "Problem Solving",
+      "Leadership",
+      "Communication",
+      "Continuous Learning",
     ],
+    contactTitle: "Contact",
+    contactDescription:
+      "For questions about my work or just to say hello, reach out through one of my official profiles.",
+    messageFormTitle: "Send a message",
+    nameLabel: "Name",
+    namePlaceholder: "Your name",
+    emailLabel: "Email",
+    emailPlaceholder: "you@example.com",
+    messageLabel: "Message",
+    messagePlaceholder: "What would you like to say?",
+    sendMessage: "Send message",
+    sending: "Sending...",
+    sendSuccess: "Thanks for reaching out. Your message has been sent.",
+    sendFailed: (reason) =>
+      `Your message could not be sent: ${reason}. Please try again or email me directly.`,
   },
   zh: {
-    headline: "探索想法并构建实用软件的独立空间。",
-    narrative: [
-      "Neverlabs 致力于将好奇心转化为实用的软件、工具与数字实验，不堆砌不必要的复杂功能。",
-      "这里重视清晰的思路、经过深思的界面，以及真正交付可用成果，而不是追逐噱头。",
-    ],
-    principles: [
+    introduction:
+      "我叫 Muhammad Syalman Al Farizi。Neverlabs 是我的个人品牌，用于发布独立项目并记录项目背后的实践过程。",
+    educationTitle: "教育经历",
+    education: [
       {
-        title: "先探索，再定义",
-        description: "先开放地尝试新技术、系统与想法，再决定是否将其沉淀为固定模式。",
+        institution: "帕穆朗大学（Universitas Pamulang，UNPAM）",
+        program: "信息技术专业",
+        status: "已通过入学选拔，预计2027年入学",
       },
       {
-        title: "构建真正有用的作品",
-        description: "重视实际价值与清晰架构，专注于解决真实问题的软件。",
-      },
-      {
-        title: "保持克制与清晰",
-        description: "打造安静、快速且有明确目的的界面与工具，避免多余的视觉干扰。",
+        institution: "布米·利雅杜托利宾职业高中（SMK Bumi Riyadhutholibin）",
+        program: "计算机与网络工程专业",
+        status: "2026年毕业",
       },
     ],
-    focusLabel: "专注领域",
-    focusAreas: [
-      {
-        title: "软件工程",
-        description: "从构想到部署，设计并构建可靠的 Web 应用、开发者工具与轻量级实用程序。",
-      },
-      {
-        title: "界面与产品设计",
-        description: "打造简洁、响应迅速的界面，让字体、间距与交互都自然协调。",
-      },
-      {
-        title: "技术实验",
-        description: "通过动手制作原型，探索自动化、安全工具与新兴 Web 技术的可能性。",
-      },
+    skillsTitle: "个人能力",
+    skills: [
+      "适应能力",
+      "团队合作",
+      "解决问题",
+      "领导力",
+      "沟通能力",
+      "持续学习",
     ],
+    contactTitle: "联系与官方链接",
+    contactDescription: "如有关于作品的问题，或想打个招呼，欢迎通过以下官方账号联系我。",
+    messageFormTitle: "发送消息",
+    nameLabel: "姓名",
+    namePlaceholder: "请输入姓名",
+    emailLabel: "邮箱",
+    emailPlaceholder: "you@example.com",
+    messageLabel: "留言",
+    messagePlaceholder: "请输入您想说的内容",
+    sendMessage: "发送消息",
+    sending: "正在发送...",
+    sendSuccess: "感谢联系，您的消息已发送。",
+    sendFailed: (reason) => `消息发送失败：${reason}。请重试或直接给我发送邮件。`,
   },
 };
 
@@ -876,84 +892,195 @@ function HomePage({
   );
 }
 
-function AboutPage({ language }: { language: Language }) {
+function AboutPage({
+  language,
+}: { language: Language }) {
   const text = aboutCopy[language];
+  const [isSending, setIsSending] = useState(false);
+  const [formFeedback, setFormFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+  const contacts = [
+    { label: "GitHub", href: "https://github.com/neveerlabs", Icon: Github },
+    { label: "LinkedIn", href: "https://www.linkedin.com/in/neverlabs/", Icon: Linkedin },
+    { label: "Instagram", href: "https://instagram.com/neveerlabs", Icon: Instagram },
+    { label: "Telegram", href: "https://t.me/Neverlabs", Icon: Send },
+  ];
+
+  const handleMessageSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setFormFeedback(null);
+
+    const form = event.currentTarget;
+    setIsSending(true);
+    try {
+      const response = await fetch("https://formsubmit.co/ajax/neverlabs4@gmail.com", {
+        method: "POST",
+        headers: { Accept: "application/json" },
+        body: new FormData(form),
+      });
+
+      let result: unknown;
+      try {
+        result = await response.json();
+      } catch {
+        throw new Error(`FormSubmit returned an invalid response (HTTP ${response.status}).`);
+      }
+
+      const responseData =
+        typeof result === "object" && result !== null ? result : null;
+      const success =
+        responseData &&
+        "success" in responseData &&
+        (responseData.success === true || responseData.success === "true");
+      if (!response.ok || !success) {
+        const detail =
+          responseData &&
+          "message" in responseData &&
+          typeof responseData.message === "string"
+            ? responseData.message.trim().slice(0, 200)
+            : "";
+        throw new Error(
+          detail || `FormSubmit returned HTTP ${response.status}.`,
+        );
+      }
+
+      form.reset();
+      setFormFeedback({ type: "success", message: text.sendSuccess });
+    } catch (error) {
+      console.error("Contact form submission failed:", error);
+      const reason = error instanceof Error ? error.message : String(error);
+      setFormFeedback({ type: "error", message: text.sendFailed(reason) });
+    } finally {
+      setIsSending(false);
+    }
+  };
 
   return (
-    <div className="about-page mx-auto w-full max-w-[980px] px-2 pt-2 pb-4 md:max-w-none md:px-0 md:pt-0 md:pb-8">
-      <section
-        aria-labelledby="about-title"
-        className="max-w-4xl px-2.5 md:px-6"
-      >
-        <h1
-          id="about-title"
-          className="text-[28px] font-bold leading-[1.18] tracking-[-0.025em] text-[#22242b] md:text-[44px] md:leading-[1.12] md:tracking-[-0.03em]"
+    <div className="about-page">
+      <header className="about-header">
+        <img
+          alt="Muhammad Syalman Al Farizi"
+          className="about-profile-photo"
+          height="112"
+          src="/images/profile.png"
+          width="112"
+        />
+        <p>{text.introduction}</p>
+      </header>
+
+      <div className="about-card-grid">
+        <section
+          aria-labelledby="about-education-title"
+          className="about-card"
         >
-          {text.headline}
-        </h1>
-        <div className="mt-4 space-y-4 md:mt-5 md:space-y-5">
-          {text.narrative.map((paragraph) => (
-            <p
-              className="text-[15px] leading-[1.65] text-[#6d6e73] md:text-[17px] md:leading-[1.68]"
-              key={paragraph}
-            >
-              {paragraph}
-            </p>
-          ))}
-        </div>
-      </section>
+          <h2 id="about-education-title">{text.educationTitle}</h2>
+          <ul className="about-education-list">
+            {text.education.map((item) => (
+              <li key={item.institution}>
+                <strong>{item.institution}</strong>
+                <span>{item.program}</span>
+                <small>{item.status}</small>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section aria-labelledby="about-skills-title" className="about-card">
+          <h2 id="about-skills-title">{text.skillsTitle}</h2>
+          <ul className="about-skill-list">
+            {text.skills.map((skill) => <li key={skill}>{skill}</li>)}
+          </ul>
+        </section>
+      </div>
 
       <section
-        aria-label={language === "en" ? "Core principles" : "核心原则"}
-        className="mt-8 border-t border-[#e6e5e3] px-2.5 pt-6 md:mt-14 md:px-6 md:pt-9"
+        aria-labelledby="about-contact-title"
+        className="about-contact-card"
       >
-        <h2 className="sr-only">
-          {language === "en" ? "Core principles" : "核心原则"}
-        </h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3 md:gap-10">
-          {text.principles.map((principle) => (
-            <article
-              className="md:border-b-0 md:pb-0"
-              key={principle.title}
-            >
-              <h3 className="mb-2 text-lg font-semibold text-[#22242b]">
-                {principle.title}
-              </h3>
-              <p className="text-sm leading-relaxed text-[#76777c]">
-                {principle.description}
-              </p>
-            </article>
-          ))}
+        <div className="about-contact-main">
+          <h2 id="about-contact-title">{text.contactTitle}</h2>
+          <p>{text.contactDescription}</p>
+          <nav aria-label={text.contactTitle} className="about-social-links">
+            {contacts.map(({ label, href, Icon }) => (
+              <a href={href} key={label} rel="noreferrer" target="_blank">
+                <Icon aria-hidden="true" size={16} />
+                {label}
+              </a>
+            ))}
+          </nav>
         </div>
-      </section>
 
-      <section
-        aria-labelledby="focus-areas-title"
-        className="mt-8 border-t border-[#e6e5e3] px-2.5 pt-6 md:mt-8 md:grid md:grid-cols-[200px_1fr] md:gap-10 md:px-6 md:pt-6"
-      >
-        <div>
-          <h2
-            id="focus-areas-title"
-            className="mb-4 text-xs font-medium uppercase tracking-[0.12em] text-[#9a9ba0] md:mb-0"
+        <form
+          action="https://formsubmit.co/ajax/neverlabs4@gmail.com"
+          className="about-message-form"
+          method="POST"
+          onSubmit={handleMessageSubmit}
+        >
+          <h3>{text.messageFormTitle}</h3>
+          <input
+            name="_subject"
+            type="hidden"
+            value="New message from Neverlabs About Page"
+          />
+          <input name="_template" type="hidden" value="table" />
+          <input
+            aria-hidden="true"
+            autoComplete="off"
+            className="about-form-honeypot"
+            name="_honey"
+            tabIndex={-1}
+            type="text"
+          />
+          <div className="about-form-field">
+            <label htmlFor="about-message-name">{text.nameLabel}</label>
+            <input
+              autoComplete="name"
+              id="about-message-name"
+              name="name"
+              minLength={2}
+              placeholder={text.namePlaceholder}
+              required
+              type="text"
+            />
+          </div>
+          <div className="about-form-field">
+            <label htmlFor="about-message-email">{text.emailLabel}</label>
+            <input
+              autoComplete="email"
+              id="about-message-email"
+              name="email"
+              placeholder={text.emailPlaceholder}
+              required
+              type="email"
+            />
+          </div>
+          <div className="about-form-field">
+            <label htmlFor="about-message-content">{text.messageLabel}</label>
+            <textarea
+              id="about-message-content"
+              name="message"
+              placeholder={text.messagePlaceholder}
+              required
+              rows={4}
+            />
+          </div>
+          <button
+            className="about-message-submit"
+            disabled={isSending}
+            type="submit"
           >
-            {text.focusLabel}
-          </h2>
-        </div>
-        <div>
-          {text.focusAreas.map((area) => (
-            <div
-              className="py-2 first:pt-0 last:pb-0 md:grid md:grid-cols-[220px_1fr] md:items-baseline md:gap-8 md:border-b md:border-[#e6e5e3] md:py-5 md:first:pt-0 md:last:border-b-0 md:last:pb-5"
-              key={area.title}
-            >
-              <h3 className="text-base font-medium text-[#22242b]">
-                {area.title}
-              </h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-[#76777c] md:mt-0">
-                {area.description}
-              </p>
-            </div>
-          ))}
-        </div>
+            {isSending ? text.sending : text.sendMessage}
+          </button>
+          <p
+            aria-live="polite"
+            className={`about-form-feedback${formFeedback ? ` ${formFeedback.type}` : ""}`}
+            role={formFeedback?.type === "error" ? "alert" : "status"}
+          >
+            {formFeedback?.message ?? ""}
+          </p>
+        </form>
       </section>
     </div>
   );
@@ -1200,7 +1327,7 @@ function PortfolioApp() {
             ? "Muhammad Syalman Al Farizi — exploring ideas and engineering software, web & mobile applications, and practical tools through Neverlabs."
             : homeCopy.zh.intro
           : currentPage === "about"
-            ? aboutCopy[language].narrative.join(" ")
+              ? aboutCopy[language].introduction
             : currentPage === "projects" || isProjectPage
               ? language === "en"
                 ? "Explore projects and software experiments by Neverlabs."
