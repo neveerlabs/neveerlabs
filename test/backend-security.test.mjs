@@ -743,6 +743,29 @@ describe("admin request security", () => {
       operation: "update",
       record: { id, name: "Safe project", is_admin: true },
     }), false);
+    assert.equal(admin.isAllowedCommitChange({
+      table: "project_changelogs",
+      operation: "update",
+      record: {
+        id,
+        project_id: id,
+        title: "Release",
+        version: "v1",
+        release: "latest",
+        description: { en: "Release", zh: "Release" },
+        media: [],
+        assets: [{
+          name: "release.zip",
+          url: "https://neverlabs.vercel.app/release/2026/release.zip",
+          size: 123,
+          contentType: "application/zip",
+          provider: "b2",
+          objectKey: "release/2026/release.zip",
+        }],
+        contributors: [],
+        released_at: "2026-12-21T00:00:00Z",
+      },
+    }), true);
   });
 
   it("returns explicit client errors for malformed and oversized JSON", async () => {
