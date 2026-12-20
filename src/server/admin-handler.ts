@@ -610,7 +610,7 @@ function isReleaseAssets(value: unknown): boolean {
         Boolean(asset) &&
         typeof asset === "object" &&
         !Array.isArray(asset) &&
-        hasOnlyKeys(asset as Record<string, unknown>, ["name", "url", "size", "contentType"]) &&
+        hasOnlyKeys(asset as Record<string, unknown>, ["name", "url", "size", "contentType", "provider", "objectKey"]) &&
         typeof (asset as Record<string, unknown>).name === "string" &&
         (asset as Record<string, string>).name.trim().length > 0 &&
         (asset as Record<string, string>).name.length <= 255 &&
@@ -624,7 +624,19 @@ function isReleaseAssets(value: unknown): boolean {
         (!("contentType" in asset) ||
           asset.contentType === null ||
           (typeof asset.contentType === "string" &&
-            /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(asset.contentType)))
+            /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(asset.contentType))) &&
+        (!("provider" in asset) ||
+          asset.provider === null ||
+          (typeof asset.provider === "string" &&
+            ["b2", "supabase"].includes(asset.provider))) &&
+        (!("objectKey" in asset) ||
+          asset.objectKey === null ||
+          (typeof asset.objectKey === "string" &&
+            asset.objectKey.length > 0 &&
+            asset.objectKey.length <= 1024 &&
+            !asset.objectKey.startsWith("/") &&
+            !asset.objectKey.includes("..") &&
+            !asset.objectKey.includes("\\")))
       ));
 }
 

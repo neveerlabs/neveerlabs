@@ -581,6 +581,27 @@ async function adminRequest<T>(
   return result;
 }
 
+async function releaseAdminRequest<T>(path: string, body: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const responseBody = await response.text();
+  let result: ({ error?: string } & T) | undefined;
+  try {
+    result = responseBody.trim() ? JSON.parse(responseBody) as ({ error?: string } & T) : undefined;
+  } catch {
+    throw new Error(`HTTP ${response.status}: non-JSON response`);
+  }
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}: ${result?.error ?? "request failed"}`);
+  }
+  if (!result) throw new Error(`HTTP ${response.status}: empty response`);
+  return result;
+}
+
 async function clearAdminSession(): Promise<void> {
   const response = await fetch("/api/admin/logout", {
     method: "POST",
@@ -2259,14 +2280,20 @@ function ChangelogEditor({
         }
 
         setReleaseUploadProgress((current) => ({ ...current, [file.name]: 0 }));
-        const presigned = await adminRequest<{
+        let presigned: {
           objectKey: string;
           uploadUrl: string;
           headers: Record<string, string>;
-        }>("/api/release/presign", {
-          method: "POST",
-          body: { filename: file.name, contentType, sizeBytes: file.size },
-        });
+        };
+        try {
+          presigned = await releaseAdminRequest("/api/release/presign", {
+            filename: file.name,
+            contentType,
+            sizeBytes: file.size,
+          });
+        } catch (caught) {
+          throw new Error(`Presign failed: ${caught instanceof Error ? caught.message : String(caught)}`);
+        }
 
         await new Promise<void>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
@@ -2286,31 +2313,37 @@ function ChangelogEditor({
               resolve();
               return;
             }
-            reject(new Error(`${file.name}: upload failed (${xhr.status}).`));
+            const details = xhr.responseText.trim().slice(0, 300);
+            reject(new Error(`${file.name}: PUT failed (HTTP ${xhr.status})${details ? `: ${details}` : "."}`));
           };
-          xhr.onerror = () => reject(new Error(`${file.name}: upload network error.`));
-          xhr.ontimeout = () => reject(new Error(`${file.name}: upload timed out.`));
+          xhr.onerror = () => reject(new Error(`${file.name}: PUT network error.`));
+          xhr.onabort = () => reject(new Error(`${file.name}: PUT aborted.`));
+          xhr.upload.onerror = () => reject(new Error(`${file.name}: PUT upload network error.`));
+          xhr.upload.onabort = () => reject(new Error(`${file.name}: PUT upload aborted.`));
+          xhr.ontimeout = () => reject(new Error(`${file.name}: PUT timed out.`));
           xhr.send(file);
         });
 
-        const verified = await adminRequest<{
+        let verified: {
           name: string;
           url: string;
           size: number;
           contentType: string;
           provider: "b2";
           objectKey: string;
-        }>("/api/release/verify", {
-          method: "POST",
-          body: {
+        };
+        try {
+          verified = await releaseAdminRequest("/api/release/verify", {
             objectKey: presigned.objectKey,
             projectId: record.project_id,
             changelogId: record.id,
             name: file.name,
             contentType,
             size: file.size,
-          },
-        });
+          });
+        } catch (caught) {
+          throw new Error(`Verify failed: ${caught instanceof Error ? caught.message : String(caught)}`);
+        }
         assets = [
           ...assets,
           {

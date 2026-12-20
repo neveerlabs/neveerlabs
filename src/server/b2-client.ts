@@ -19,11 +19,27 @@ function regionFromEndpoint(endpoint: string): string {
   return match?.[1] ?? "us-west-004";
 }
 
+function normalizeEndpoint(rawEndpoint: string): string {
+  const trimmed = rawEndpoint.trim();
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const endpoint = withScheme.replace(/\/+$/, "");
+  let parsed: URL;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    throw new Error("B2_ENDPOINT is invalid.");
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+    throw new Error("B2_ENDPOINT is invalid.");
+  }
+  return endpoint;
+}
+
 function b2Client(env: Environment): {
   client: S3Client;
   bucket: string;
 } {
-  const endpoint = requiredEnv(env, "B2_ENDPOINT");
+  const endpoint = normalizeEndpoint(requiredEnv(env, "B2_ENDPOINT"));
   const keyId = requiredEnv(env, "B2_KEY_ID");
   const appKey = requiredEnv(env, "B2_APP_KEY");
   const bucket = requiredEnv(env, "B2_BUCKET_NAME");
