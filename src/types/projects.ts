@@ -20,6 +20,8 @@ export interface ReleaseAsset {
   url: string;
   size?: number | null;
   contentType?: string | null;
+  provider?: "b2" | "supabase" | null;
+  objectKey?: string | null;
 }
 
 export interface ProjectChangelog {

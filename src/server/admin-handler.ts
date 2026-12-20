@@ -265,7 +265,7 @@ function setSessionCookie(
     header(request, "x-forwarded-proto").trim() === "https";
   response.setHeader(
     "Set-Cookie",
-    `${cookieName}=${token}; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=${sessionDurationSeconds}${secure ? "; Secure" : ""}`,
+    `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${sessionDurationSeconds}${secure ? "; Secure" : ""}`,
   );
 }
 
@@ -279,7 +279,7 @@ function clearSessionCookie(
     header(request, "x-forwarded-proto").trim() === "https";
   response.setHeader(
     "Set-Cookie",
-    `${cookieName}=; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=0${secure ? "; Secure" : ""}`,
+    `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? "; Secure" : ""}`,
   );
 }
 

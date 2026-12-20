@@ -234,7 +234,7 @@ async function adminSessionCookie() {
     () => fakeClient({}),
   );
   assert.equal(response.statusCode, 200);
-  assert.match(response.headers["set-cookie"], /Path=\/api\/admin;/);
+  assert.match(response.headers["set-cookie"], /Path=\//);
   assert.match(response.headers["set-cookie"], /HttpOnly/);
   assert.match(response.headers["set-cookie"], /SameSite=Strict/);
   return response.headers["set-cookie"].split(";", 1)[0];

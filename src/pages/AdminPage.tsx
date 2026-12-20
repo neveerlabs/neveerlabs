@@ -530,6 +530,18 @@ const releaseValues: ProjectChangelog["release"][] = [
   "pre-release",
   "none",
 ];
+const releaseContentTypes = new Set([
+  "application/zip",
+  "application/gzip",
+  "application/x-gzip",
+  "application/x-tar",
+  "application/x-compressed-tar",
+  "application/json",
+  "application/x-msdownload",
+  "application/octet-stream",
+  "application/vnd.debian.binary-package",
+]);
+const releaseExtensionPattern = /\.(?:zip|gz|gzip|tar|json|exe|deb)$/i;
 
 async function adminRequest<T>(
   path: string,
@@ -2176,7 +2188,6 @@ function ChangelogEditor({
   contributors,
   onChange,
   onCreateContributor,
-  onQueueAssets,
 }: {
   initial: ChangelogDraft;
   isNew: boolean;
@@ -2185,17 +2196,13 @@ function ChangelogEditor({
   contributors: ProjectContributor[];
   onChange: (record: ChangelogDraft) => void;
   onCreateContributor: (name: string, url: string | null) => ProjectContributor;
-  onQueueAssets: (files: FileList) => Promise<Array<{
-    reference: string;
-    name: string;
-    size: number;
-    contentType: string;
-  }>>;
 }) {
   const [record, setRecord] = useState<ChangelogDraft>(() => structuredClone(initial));
   const [versionPickerOpen, setVersionPickerOpen] = useState(false);
   const [creatingVersion, setCreatingVersion] = useState(false);
   const [newVersion, setNewVersion] = useState("");
+  const [releaseUploadProgress, setReleaseUploadProgress] = useState<Record<string, number>>({});
+  const [releaseUploadError, setReleaseUploadError] = useState("");
   const versionPickerRef = useRef<HTMLDivElement>(null);
   const update = (patch: Partial<ChangelogDraft>) => {
     const next = { ...record, ...patch };
@@ -2234,6 +2241,96 @@ function ChangelogEditor({
   };
   const projectContributors =
     projects.find((project) => project.id === record.project_id)?.contributors ?? [];
+  const uploadReleaseFiles = async (files: FileList) => {
+    setReleaseUploadError("");
+    let assets = [...(record.assets ?? [])];
+
+    for (const file of Array.from(files)) {
+      try {
+        if (file.size < 1 || file.size > 5_000_000_000) {
+          throw new Error(`${file.name}: file size must be between 1 byte and 5 GB.`);
+        }
+        if (file.name.length > 200 || file.name.includes("..") || file.name.includes("/") || file.name.includes("\\") || !releaseExtensionPattern.test(file.name)) {
+          throw new Error(`${file.name}: unsupported or unsafe release filename.`);
+        }
+        const contentType = file.type || "application/octet-stream";
+        if (!releaseContentTypes.has(contentType)) {
+          throw new Error(`${file.name}: unsupported content type ${contentType || "(empty)"}.`);
+        }
+
+        setReleaseUploadProgress((current) => ({ ...current, [file.name]: 0 }));
+        const presigned = await adminRequest<{
+          objectKey: string;
+          uploadUrl: string;
+          headers: Record<string, string>;
+        }>("/api/release/presign", {
+          method: "POST",
+          body: { filename: file.name, contentType, sizeBytes: file.size },
+        });
+
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("PUT", presigned.uploadUrl);
+          xhr.timeout = 30 * 60 * 1000;
+          xhr.setRequestHeader("Content-Type", presigned.headers["Content-Type"] ?? contentType);
+          xhr.upload.onprogress = (event) => {
+            if (!event.lengthComputable) return;
+            setReleaseUploadProgress((current) => ({
+              ...current,
+              [file.name]: Math.round((event.loaded / event.total) * 100),
+            }));
+          };
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              setReleaseUploadProgress((current) => ({ ...current, [file.name]: 100 }));
+              resolve();
+              return;
+            }
+            reject(new Error(`${file.name}: upload failed (${xhr.status}).`));
+          };
+          xhr.onerror = () => reject(new Error(`${file.name}: upload network error.`));
+          xhr.ontimeout = () => reject(new Error(`${file.name}: upload timed out.`));
+          xhr.send(file);
+        });
+
+        const verified = await adminRequest<{
+          name: string;
+          url: string;
+          size: number;
+          contentType: string;
+          provider: "b2";
+          objectKey: string;
+        }>("/api/release/verify", {
+          method: "POST",
+          body: {
+            objectKey: presigned.objectKey,
+            projectId: record.project_id,
+            changelogId: record.id,
+            name: file.name,
+            contentType,
+            size: file.size,
+          },
+        });
+        assets = [
+          ...assets,
+          {
+            name: verified.name,
+            url: verified.url,
+            size: verified.size,
+            contentType: verified.contentType,
+            provider: verified.provider,
+            objectKey: verified.objectKey,
+          },
+        ];
+        const next = { ...record, assets };
+        setRecord(next);
+        onChange(next);
+      } catch (caught) {
+        setReleaseUploadError(caught instanceof Error ? caught.message : String(caught));
+        break;
+      }
+    }
+  };
 
   return (
     <div className="admin-editor">
@@ -2374,24 +2471,24 @@ function ChangelogEditor({
               type="file"
               onChange={async (event) => {
                 if (!event.target.files?.length) return;
-                const queued = await onQueueAssets(event.target.files);
-                update({
-                  assets: [
-                    ...(record.assets ?? []),
-                    ...queued.map((asset) => ({
-                      name: asset.name,
-                      url: asset.reference,
-                      size: asset.size,
-                      contentType: asset.contentType,
-                    })),
-                  ],
-                });
+                await uploadReleaseFiles(event.target.files);
                 event.target.value = "";
               }}
             />
             <CloudUpload size={15} />
             Upload assets
           </label>
+          {Object.keys(releaseUploadProgress).length > 0 && (
+            <div className="admin-pending-uploads">
+              {Object.entries(releaseUploadProgress).map(([name, progress]) => (
+                <div className="admin-pending-file" key={name}>
+                  <span><CloudUpload size={15} /><strong>{name}</strong></span>
+                  <span>{progress}%</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {releaseUploadError && <span className="admin-field-error">{releaseUploadError}</span>}
           {(record.assets?.length ?? 0) > 0 && (
             <div className="admin-pending-uploads">
               {[...(record.assets ?? [])].map((asset, index) => (
@@ -6086,7 +6183,6 @@ export function AdminPage() {
                     changelogs={availableChangelogs}
                     contributors={availableContributors}
                     onCreateContributor={createContributor}
-                    onQueueAssets={prepareUploads}
                     onChange={(record) => saveRecord("project_changelogs", editor.key, editor.operation, record)}
                   />
                 ) : editor?.table === "contributors" ? (
