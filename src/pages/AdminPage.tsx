@@ -389,6 +389,7 @@ interface PendingUpload {
   path: string;
   publicUrl: string;
   contentType: string;
+  uploaded?: boolean;
 }
 
 interface MediaItem {
@@ -613,6 +614,19 @@ async function clearAdminSession(): Promise<void> {
   if (!response.ok) {
     throw new Error(`Unable to lock the admin session (${response.status}).`);
   }
+}
+
+async function cleanupPendingProjectUploads(
+  uploads: Map<string, PendingUpload>,
+): Promise<void> {
+  const paths = [...uploads.values()]
+    .filter((upload) => upload.uploaded)
+    .map((upload) => upload.path);
+  if (paths.length === 0) return;
+  await adminRequest("/api/admin/media/cleanup", {
+    method: "POST",
+    body: { paths: [...new Set(paths)] },
+  });
 }
 
 function isProjectTable(table: TableName): table is "projects" {
@@ -2342,19 +2356,23 @@ function ChangelogEditor({
             size: file.size,
           });
         } catch (caught) {
+          void releaseAdminRequest("/api/release/cleanup", { objectKey: presigned.objectKey })
+            .catch(() => undefined);
           throw new Error(`Verify failed: ${caught instanceof Error ? caught.message : String(caught)}`);
         }
-        assets = [
-          ...assets,
-          {
-            name: verified.name,
-            url: verified.url,
-            size: verified.size,
-            contentType: verified.contentType,
-            provider: verified.provider,
-            objectKey: verified.objectKey,
-          },
-        ];
+        const verifiedAsset = {
+          name: verified.name,
+          url: verified.url,
+          size: verified.size,
+          contentType: verified.contentType,
+          provider: verified.provider,
+          objectKey: verified.objectKey,
+        };
+        const alreadyAdded = assets.some((asset) =>
+          asset.url === verifiedAsset.url ||
+          (asset.objectKey && asset.objectKey === verifiedAsset.objectKey),
+        );
+        if (!alreadyAdded) assets = [...assets, verifiedAsset];
         const next = { ...record, assets };
         setRecord(next);
         onChange(next);
@@ -2533,11 +2551,17 @@ function ChangelogEditor({
                   <button
                     className="admin-inline-button"
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      if (asset.provider === "b2" && asset.objectKey) {
+                        void releaseAdminRequest("/api/release/cleanup", { objectKey: asset.objectKey })
+                          .catch((caught) => setReleaseUploadError(
+                            `Unable to clean up ${asset.name}: ${caught instanceof Error ? caught.message : String(caught)}`,
+                          ));
+                      }
                       update({
                         assets: (record.assets ?? []).filter((_, itemIndex) => itemIndex !== index),
-                      })
-                    }
+                      });
+                    }}
                   >
                     Remove
                   </button>
@@ -2703,12 +2727,14 @@ function ContributorEditor({
 
 function MediaPickerDialog({
   pendingUploads,
+  uploadProgress,
   onQueueUpload,
   onSelect,
   onClose,
   imagesOnly = false,
 }: {
   pendingUploads: Map<string, PendingUpload>;
+  uploadProgress: Record<string, number>;
   onQueueUpload: (files: FileList) => Promise<unknown>;
   onSelect: (reference: string) => void;
   onClose: () => void;
@@ -2843,6 +2869,9 @@ function MediaPickerDialog({
               [...pendingUploads.entries()].map(([reference, file]) => (
                 <div className="admin-pending-file" key={reference}>
                   <span><CloudUpload size={15} /><strong>{file.file.name}</strong></span>
+                  {uploadProgress[file.file.name] !== undefined && (
+                    <span>{uploadProgress[file.file.name]}%</span>
+                  )}
                   <button className="admin-inline-button" type="button" onClick={() => onSelect(reference)}>Use file</button>
                 </div>
               ))
@@ -3916,6 +3945,7 @@ export function AdminPage() {
     new Map(restored?.staged ?? []),
   );
   const [pendingUploads, setPendingUploads] = useState<Map<string, PendingUpload>>(new Map());
+  const [mediaUploadProgress, setMediaUploadProgress] = useState<Record<string, number>>({});
   const [mediaAssets, setMediaAssets] = useState<StorageMediaFile[] | null>(null);
   const [mediaLibraryLoading, setMediaLibraryLoading] = useState(false);
   const [mediaLibraryError, setMediaLibraryError] = useState("");
@@ -4516,6 +4546,11 @@ export function AdminPage() {
         );
       });
     }
+    void cleanupPendingProjectUploads(pendingUploads).catch((caught) => {
+      setLoginError(
+        `Unable to clean up unsaved project media: ${caught instanceof Error ? caught.message : String(caught)}`,
+      );
+    });
     clearAdminWorkspaceState();
     setAuthenticated(false);
     setPassword("");
@@ -5012,6 +5047,54 @@ export function AdminPage() {
         publicUrl: result.publicUrl,
         contentType: result.contentType,
       });
+      setMediaUploadProgress((current) => ({ ...current, [file.name]: 0 }));
+      const signed = await adminRequest<{
+        signedUrl?: string;
+        contentType: string;
+        alreadyUploaded?: boolean;
+      }>("/api/admin/media/upload-url", {
+        method: "POST",
+        body: { path: result.path },
+      });
+      if (!signed.signedUrl && !signed.alreadyUploaded) {
+        throw new Error(`Storage did not return an upload URL for ${file.name}.`);
+      }
+      if (!signed.alreadyUploaded) {
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("PUT", signed.signedUrl!);
+          xhr.timeout = 30 * 60 * 1000;
+          xhr.setRequestHeader("Content-Type", signed.contentType);
+          xhr.setRequestHeader("Cache-Control", "max-age=3600");
+          xhr.setRequestHeader("x-upsert", "false");
+          xhr.upload.onprogress = (event) => {
+            if (!event.lengthComputable) return;
+            setMediaUploadProgress((current) => ({
+              ...current,
+              [file.name]: Math.round((event.loaded / event.total) * 100),
+            }));
+          };
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              setMediaUploadProgress((current) => ({ ...current, [file.name]: 100 }));
+              resolve();
+              return;
+            }
+            reject(new Error(`${file.name}: upload failed (HTTP ${xhr.status}).`));
+          };
+          xhr.onerror = () => reject(new Error(`${file.name}: upload network error.`));
+          xhr.onabort = () => reject(new Error(`${file.name}: upload aborted.`));
+          xhr.ontimeout = () => reject(new Error(`${file.name}: upload timed out.`));
+          xhr.send(file);
+        });
+      }
+      prepared.set(reference, {
+        file,
+        path: result.path,
+        publicUrl: result.publicUrl,
+        contentType: result.contentType,
+        uploaded: true,
+      });
       references.push({
         reference,
         name: file.name,
@@ -5020,7 +5103,7 @@ export function AdminPage() {
       });
     }
     setPendingUploads(prepared);
-    setNotice("Files queued for commit");
+    setNotice("Files uploaded");
     return references;
   };
 
@@ -5043,6 +5126,10 @@ export function AdminPage() {
         const upload = entries[nextIndex];
         nextIndex += 1;
         try {
+          if (upload.uploaded) {
+            uploadedPaths.add(upload.path);
+            continue;
+          }
           const signed = await adminRequest<{
             signedUrl?: string;
             contentType: string;
@@ -5475,6 +5562,9 @@ export function AdminPage() {
 
   const discardAndContinue = () => {
     if (!pendingNavigation || actionBusy) return;
+    void cleanupPendingProjectUploads(pendingUploads).catch((caught) => {
+      setError(`Unable to clean up discarded project media: ${caught instanceof Error ? caught.message : String(caught)}`);
+    });
     const target = pendingNavigation;
     const targetChange = staged.get(compoundKey(target.table, target.key));
     let targetEditor = target;
@@ -5522,6 +5612,9 @@ export function AdminPage() {
   const discardAll = () => {
     if (staged.size === 0 && stagedMediaDeletions.size === 0) return;
     if (!window.confirm("Discard every staged database change and uncommitted media deletion?")) return;
+    void cleanupPendingProjectUploads(pendingUploads).catch((caught) => {
+      setError(`Unable to clean up discarded project media: ${caught instanceof Error ? caught.message : String(caught)}`);
+    });
     setStaged(new Map());
     setStagedMediaDeletions(new Set());
     setPendingUploads(new Map());
@@ -6449,6 +6542,7 @@ export function AdminPage() {
       {mediaPicker && (
         <MediaPickerDialog
           pendingUploads={pendingUploads}
+            uploadProgress={mediaUploadProgress}
           onQueueUpload={prepareUploads}
           onSelect={(reference) => {
             mediaPicker.onSelect(reference);
