@@ -109,6 +109,7 @@ export async function handleReleaseArchiveRequest(
   env: Environment = process.env,
   clientFactory: ServiceRoleClientFactory = createServiceRoleClient,
 ): Promise<void> {
+  response.setHeader("Cache-Control", "no-store");
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");
 
@@ -200,7 +201,7 @@ export async function handleReleaseArchiveRequest(
       const { data: projects, error: projectError } = await supabase
         .from("projects")
         .select("id,name,primary_media,media")
-        .in("visibility", ["public", "private"])
+        .eq("visibility", "public")
         .limit(500);
       if (projectError) throw projectError;
       const project = (projects ?? []).find(

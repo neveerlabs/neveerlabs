@@ -459,9 +459,14 @@ function MediaGallery({
                       hasMultipleItems ? "w-1/3 shrink-0" : "w-full"
                     }`}
                     contentClassName="!max-h-full !max-w-full"
+                    fetchPriority={
+                      item.url === publicMedia[0] ? "high" : "auto"
+                    }
                     fit="contain"
                     key={`${index}-${item.id}`}
+                    loading={item.url === publicMedia[0] ? "eager" : "lazy"}
                     onPreviewClick={() => setLightboxUrl(item.url)}
+                    preload={item.url === publicMedia[0] ? "auto" : "metadata"}
                     url={item.url}
                   />
                 ),

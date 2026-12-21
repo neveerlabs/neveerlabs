@@ -25,6 +25,7 @@ export function MediaThumbnail({
   fit = "cover",
   contentClassName = "",
   loading = "lazy",
+  fetchPriority = "auto",
   preload = "metadata",
   onPreviewClick,
 }: {
@@ -35,6 +36,7 @@ export function MediaThumbnail({
   fit?: "cover" | "contain";
   contentClassName?: string;
   loading?: "eager" | "lazy";
+  fetchPriority?: "high" | "low" | "auto";
   preload?: "none" | "metadata" | "auto";
   onPreviewClick?: () => void;
 }) {
@@ -103,6 +105,7 @@ export function MediaThumbnail({
       alt="Project preview"
       className={`${mediaClassName} ${onPreviewClick ? "cursor-zoom-in" : ""} ${fit === "cover" ? className : ""}`}
       decoding="async"
+      fetchPriority={fetchPriority}
       loading={loading}
       onClick={onPreviewClick}
       src={url}

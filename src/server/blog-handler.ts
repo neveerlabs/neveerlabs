@@ -528,7 +528,7 @@ export async function handlePublicBlogRequest(
   env: Environment = process.env,
   clientFactory: ServiceRoleClientFactory = createServiceRoleClient,
 ): Promise<void> {
-  response.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=60");
+  response.setHeader("Cache-Control", "no-store");
   response.setHeader("Content-Type", "application/json; charset=utf-8");
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");
@@ -572,6 +572,10 @@ export async function handlePublicBlogRequest(
         respond(response, 404, { error: "Blog post not found." });
         return;
       }
+      response.setHeader(
+        "Cache-Control",
+        "public, s-maxage=600, stale-while-revalidate=1200",
+      );
       respond(response, 200, data);
       return;
     }
@@ -584,6 +588,10 @@ export async function handlePublicBlogRequest(
       .order("created_at", { ascending: false })
       .limit(200);
     if (error) throw error;
+    response.setHeader(
+      "Cache-Control",
+      "public, s-maxage=300, stale-while-revalidate=600",
+    );
     respond(response, 200, data ?? []);
   } catch (error) {
     logSafeError("Public blog API request failed:", error);

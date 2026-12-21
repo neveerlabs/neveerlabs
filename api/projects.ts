@@ -24,7 +24,10 @@ type ServiceRoleClientFactory = (
   env: Environment,
 ) => ReturnType<typeof createServiceRoleClient>;
 
-const cacheControl = "s-maxage=30, stale-while-revalidate=60";
+const projectListCacheControl =
+  "public, s-maxage=300, stale-while-revalidate=600";
+const projectDetailCacheControl =
+  "public, s-maxage=600, stale-while-revalidate=1200";
 const publicProjectColumns =
   "id,name,visibility,platform,description,framework,keyword,primary_media,media,url,created_at,completed_at,sort_order,footer_pin_order";
 const publicChangelogColumns =
@@ -44,7 +47,7 @@ export async function handleProjectsRequest(
   env: Environment = process.env,
   clientFactory: ServiceRoleClientFactory = createServiceRoleClient,
 ): Promise<void> {
-  response.setHeader("Cache-Control", cacheControl);
+  response.setHeader("Cache-Control", "no-store");
   response.setHeader("Content-Type", "application/json; charset=utf-8");
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");
@@ -136,6 +139,7 @@ export async function handleProjectsRequest(
         changelogs ?? [],
         "changelog",
       );
+      response.setHeader("Cache-Control", projectDetailCacheControl);
       response.status(200).json({
         ...projectWithContributors,
         changelogs: changelogsWithContributors,
@@ -154,6 +158,7 @@ export async function handleProjectsRequest(
     if (projectsError) throw projectsError;
     const projectRows = projects ?? [];
     if (projectRows.length === 0) {
+      response.setHeader("Cache-Control", projectListCacheControl);
       response.status(200).json([]);
       return;
     }
@@ -184,6 +189,7 @@ export async function handleProjectsRequest(
       changelogsByProject.set(changelog.project_id, rows);
     }
 
+    response.setHeader("Cache-Control", projectListCacheControl);
     response.status(200).json(
       projectsWithContributors.map((project) => ({
         ...project,

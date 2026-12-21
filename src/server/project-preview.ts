@@ -122,6 +122,7 @@ export async function handleProjectPreviewRequest(
   env: Environment = process.env,
   clientFactory: ServiceRoleClientFactory = createServiceRoleClient,
 ): Promise<void> {
+  response.setHeader("Cache-Control", "no-store");
   response.setHeader("X-Content-Type-Options", "nosniff");
 
   if (request.method !== "GET" && request.method !== "HEAD") {
@@ -204,7 +205,10 @@ export async function handleProjectPreviewRequest(
     return;
   }
 
-  response.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate=600");
+  response.setHeader(
+    "Cache-Control",
+    "public, s-maxage=600, stale-while-revalidate=1200",
+  );
   response.setHeader("Content-Type", "text/html; charset=utf-8");
   response.status(200).end(
     request.method === "HEAD"

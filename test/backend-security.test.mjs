@@ -12,7 +12,7 @@ const vite = await createServer({
 
 after(async () => vite.close());
 
-const [admin, blog, security, projects, projectPreview, archive, adminApi] = await Promise.all([
+const [admin, blog, security, projects, projectPreview, archive, adminApi, databaseActivity] = await Promise.all([
   vite.ssrLoadModule("/src/server/admin-handler.ts"),
   vite.ssrLoadModule("/src/server/blog-handler.ts"),
   vite.ssrLoadModule("/src/server/security.ts"),
@@ -20,6 +20,7 @@ const [admin, blog, security, projects, projectPreview, archive, adminApi] = awa
   vite.ssrLoadModule("/src/server/project-preview.ts"),
   vite.ssrLoadModule("/src/server/archive-handler.ts"),
   vite.ssrLoadModule("/api/admin-handler.ts"),
+  vite.ssrLoadModule("/src/server/database-activity.ts"),
 ]);
 
 function responseMock() {
@@ -290,6 +291,27 @@ function vercelRewriteRequest(
 }
 
 describe("admin request security", () => {
+  it("throttles database activity tracking and does not await or propagate failures", async () => {
+    let resolveRpc;
+    let rpcCount = 0;
+    const client = {
+      rpc() {
+        rpcCount += 1;
+        return new Promise((resolve) => {
+          resolveRpc = resolve;
+        });
+      },
+    };
+
+    await Promise.all([
+      databaseActivity.trackDatabaseActivity(client),
+      databaseActivity.trackDatabaseActivity(client),
+    ]);
+    assert.equal(rpcCount, 1);
+    resolveRpc({ error: new Error("tracking failure") });
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+
   it("fails closed for missing or cross-origin credentials", async () => {
     const crossOrigin = responseMock();
     await blog.handleBlogAdminRequest(
@@ -914,10 +936,31 @@ describe("public data and validation boundaries", () => {
       () => client,
     );
     assert.equal(publicResponse.statusCode, 200);
+    assert.equal(
+      publicResponse.headers["cache-control"],
+      "public, s-maxage=300, stale-while-revalidate=600",
+    );
     assert.deepEqual(publicResponse.body.map((post) => post.slug), ["published-post"]);
     assert.equal("status" in publicResponse.body[0], false);
     assert.equal("updated_at" in publicResponse.body[0], false);
     assert.equal("internal_note" in publicResponse.body[0], false);
+
+    const publicDetailResponse = responseMock();
+    await blog.handlePublicBlogRequest(
+      requestMock({
+        method: "GET",
+        url: "/api/blog?slug=published-post",
+        headers: { host: "localhost" },
+      }),
+      publicDetailResponse,
+      env,
+      () => client,
+    );
+    assert.equal(publicDetailResponse.statusCode, 200);
+    assert.equal(
+      publicDetailResponse.headers["cache-control"],
+      "public, s-maxage=600, stale-while-revalidate=1200",
+    );
 
     const cookie = await adminSessionCookie();
     const adminResponse = responseMock();
@@ -934,6 +977,7 @@ describe("public data and validation boundaries", () => {
       adminResponse.body.map((post) => post.slug).sort(),
       ["draft-post", "published-post"],
     );
+    assert.equal(adminResponse.headers["cache-control"], "no-store");
   });
 
   it("preserves custom blog publish times and defaults published null times to now", async () => {
@@ -1137,6 +1181,10 @@ describe("public data and validation boundaries", () => {
       () => client,
     );
     assert.equal(listResponse.statusCode, 200);
+    assert.equal(
+      listResponse.headers["cache-control"],
+      "public, s-maxage=300, stale-while-revalidate=600",
+    );
     assert.deepEqual(
       listResponse.body.map((project) => project.name),
       ["Public", "Private Project"],
@@ -1162,6 +1210,10 @@ describe("public data and validation boundaries", () => {
       () => client,
     );
     assert.equal(detailResponse.statusCode, 200);
+    assert.equal(
+      detailResponse.headers["cache-control"],
+      "public, s-maxage=600, stale-while-revalidate=1200",
+    );
     assert.equal(detailResponse.body.name, "Private Project");
 
     const malformedResponse = responseMock();
@@ -1181,6 +1233,7 @@ describe("public data and validation boundaries", () => {
       () => client,
     );
     assert.equal(missingResponse.statusCode, 404);
+    assert.equal(missingResponse.headers["cache-control"], "no-store");
   });
 
   it("renders private project previews and still returns 404 for missing projects", async () => {
@@ -1206,6 +1259,10 @@ describe("public data and validation boundaries", () => {
       () => client,
     );
     assert.equal(response.statusCode, 200);
+    assert.equal(
+      response.headers["cache-control"],
+      "public, s-maxage=600, stale-while-revalidate=1200",
+    );
     assert.match(response.body, /Private Project/);
     assert.match(response.body, /Hidden/);
 
@@ -1234,9 +1291,10 @@ describe("public data and validation boundaries", () => {
       () => client,
     );
     assert.equal(missingResponse.statusCode, 404);
+    assert.equal(missingResponse.headers["cache-control"], "no-store");
   });
 
-  it("serves media belonging to private projects without accepting traversal paths", async () => {
+  it("does not serve media belonging to private projects or accept traversal paths", async () => {
     const client = fakeClient({
       projects: [
         {
@@ -1245,6 +1303,13 @@ describe("public data and validation boundaries", () => {
           visibility: "private",
           primary_media: "https://cdn.example/cover.png",
           media: ["https://cdn.example/gallery.webp"],
+        },
+        {
+          id: "public-project-id",
+          name: "Public Project",
+          visibility: "public",
+          primary_media: "https://cdn.example/public-cover.png",
+          media: [],
         },
       ],
     });
@@ -1267,9 +1332,24 @@ describe("public data and validation boundaries", () => {
         env,
         () => client,
       );
-      assert.equal(response.statusCode, 200);
-      assert.deepEqual([...response.body], [1, 2, 3]);
-      assert.deepEqual(fetchedUrls, ["https://cdn.example/cover.png"]);
+      assert.equal(response.statusCode, 404);
+      assert.equal(response.headers["cache-control"], "no-store");
+      assert.deepEqual(fetchedUrls, []);
+
+      const publicMediaResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/projects/public-project/archive/public/media/public-cover.png",
+          headers: { host: "localhost" },
+        }),
+        publicMediaResponse,
+        env,
+        () => client,
+      );
+      assert.equal(publicMediaResponse.statusCode, 200);
+      assert.equal(publicMediaResponse.headers["cache-control"], "public, max-age=300");
+      assert.deepEqual(fetchedUrls, ["https://cdn.example/public-cover.png"]);
 
       const traversalResponse = responseMock();
       let clientCreated = false;
