@@ -764,6 +764,24 @@ describe("admin request security", () => {
         }],
         contributors: [],
         released_at: "2026-12-21T00:00:00Z",
+        assets_provider: "b2",
+        assets_migrated_at: "2026-12-21T00:00:00Z",
+      },
+    }), true);
+    assert.equal(admin.isAllowedCommitChange({
+      table: "project_changelogs",
+      operation: "update",
+      record: {
+        id,
+        project_id: id,
+        title: "Release",
+        version: "v1",
+        release: "latest",
+        description: { en: "Updated description", zh: "Updated description" },
+        media: [],
+        assets: [],
+        contributors: [],
+        released_at: "2026-12-21T00:00:00Z",
       },
     }), true);
   });

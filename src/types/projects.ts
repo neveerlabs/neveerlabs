@@ -35,6 +35,8 @@ export interface ProjectChangelog {
   media: string[];
   assets?: ReleaseAsset[] | null;
   released_at: string;
+  assets_provider?: string | null;
+  assets_migrated_at?: string | null;
 }
 
 export interface Project {

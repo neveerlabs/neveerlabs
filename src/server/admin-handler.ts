@@ -513,7 +513,8 @@ const commitRecordFields = {
   ],
   project_changelogs: [
     "id", "project_id", "title", "version", "release", "description",
-    "media", "assets", "contributors", "released_at",
+    "media", "assets", "contributors", "released_at", "assets_provider",
+    "assets_migrated_at",
   ],
 } as const;
 
@@ -728,6 +729,12 @@ function isValidCommitRecord(
     !["latest", "pre-release", "none"].includes(String(record.release))) return false;
   if ("assets" in record && !isReleaseAssets(record.assets)) return false;
   if ("released_at" in record && !isTimestamp(record.released_at)) return false;
+  if ("assets_provider" in record &&
+    record.assets_provider !== null &&
+    typeof record.assets_provider !== "string") return false;
+  if ("assets_migrated_at" in record &&
+    record.assets_migrated_at !== null &&
+    !isTimestamp(record.assets_migrated_at)) return false;
   return true;
 }
 

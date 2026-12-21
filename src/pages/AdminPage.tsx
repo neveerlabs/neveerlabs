@@ -2376,8 +2376,18 @@ function ChangelogEditor({
         const next = { ...record, assets };
         setRecord(next);
         onChange(next);
+        setReleaseUploadProgress((current) => {
+          const nextProgress = { ...current };
+          delete nextProgress[file.name];
+          return nextProgress;
+        });
       } catch (caught) {
         setReleaseUploadError(caught instanceof Error ? caught.message : String(caught));
+        setReleaseUploadProgress((current) => {
+          const nextProgress = { ...current };
+          delete nextProgress[file.name];
+          return nextProgress;
+        });
         break;
       }
     }

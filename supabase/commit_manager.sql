@@ -390,7 +390,8 @@ begin
 
       if operation_name = 'insert' then
         insert into public.project_changelogs (
-          id, project_id, title, version, release, description, media, assets, released_at
+          id, project_id, title, version, release, description, media, assets, released_at,
+          assets_provider, assets_migrated_at
         )
         values (
           target_id,
@@ -401,7 +402,9 @@ begin
           description_value,
           media_value,
           assets_value,
-          coalesce(nullif(record_data ->> 'released_at', '')::timestamptz, now())
+          coalesce(nullif(record_data ->> 'released_at', '')::timestamptz, now()),
+          nullif(record_data ->> 'assets_provider', ''),
+          nullif(record_data ->> 'assets_migrated_at', '')::timestamptz
         );
       else
         update public.project_changelogs
@@ -413,6 +416,8 @@ begin
           description = description_value,
           media = media_value,
           assets = assets_value,
+          assets_provider = nullif(record_data ->> 'assets_provider', ''),
+          assets_migrated_at = nullif(record_data ->> 'assets_migrated_at', '')::timestamptz,
           released_at = coalesce(
             nullif(record_data ->> 'released_at', '')::timestamptz,
             now()
