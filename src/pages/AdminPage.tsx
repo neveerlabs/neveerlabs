@@ -2223,6 +2223,9 @@ function ChangelogEditor({
   contributors,
   onChange,
   onCreateContributor,
+  releaseSessionObjectKeys,
+  onReleaseSessionKey,
+  onReleaseCleanup,
 }: {
   initial: ChangelogDraft;
   isNew: boolean;
@@ -2231,6 +2234,9 @@ function ChangelogEditor({
   contributors: ProjectContributor[];
   onChange: (record: ChangelogDraft) => void;
   onCreateContributor: (name: string, url: string | null) => ProjectContributor;
+  releaseSessionObjectKeys: Set<string>;
+  onReleaseSessionKey: (objectKey: string) => void;
+  onReleaseCleanup: (objectKey: string) => void;
 }) {
   const [record, setRecord] = useState<ChangelogDraft>(() => structuredClone(initial));
   const [versionPickerOpen, setVersionPickerOpen] = useState(false);
@@ -2343,7 +2349,7 @@ function ChangelogEditor({
           url: string;
           size: number;
           contentType: string;
-          provider: "b2";
+          provider: "supabase-b";
           objectKey: string;
         };
         try {
@@ -2376,6 +2382,7 @@ function ChangelogEditor({
         const next = { ...record, assets };
         setRecord(next);
         onChange(next);
+        onReleaseSessionKey(verified.objectKey);
         setReleaseUploadProgress((current) => {
           const nextProgress = { ...current };
           delete nextProgress[file.name];
@@ -2562,6 +2569,13 @@ function ChangelogEditor({
                     className="admin-inline-button"
                     type="button"
                     onClick={() => {
+                      if (
+                        asset.provider === "supabase-b" &&
+                        asset.objectKey &&
+                        releaseSessionObjectKeys.has(asset.objectKey)
+                      ) {
+                        onReleaseCleanup(asset.objectKey);
+                      }
                       update({
                         assets: (record.assets ?? []).filter((_, itemIndex) => itemIndex !== index),
                       });
@@ -3950,6 +3964,7 @@ export function AdminPage() {
   );
   const [pendingUploads, setPendingUploads] = useState<Map<string, PendingUpload>>(new Map());
   const [mediaUploadProgress, setMediaUploadProgress] = useState<Record<string, number>>({});
+  const [releaseSessionObjectKeys, setReleaseSessionObjectKeys] = useState<Set<string>>(new Set());
   const [mediaAssets, setMediaAssets] = useState<StorageMediaFile[] | null>(null);
   const [mediaLibraryLoading, setMediaLibraryLoading] = useState(false);
   const [mediaLibraryError, setMediaLibraryError] = useState("");
@@ -3966,6 +3981,16 @@ export function AdminPage() {
   const [search, setSearch] = useState(restored?.search ?? "");
   const [selectedKey, setSelectedKey] = useState<string | null>(restored?.selectedKey ?? null);
   const [editor, setEditor] = useState<EditorState | null>(restored?.editor ?? null);
+  const previousEditorRef = useRef<EditorState | null>(null);
+  useEffect(() => {
+    if (previousEditorRef.current && !editor && releaseSessionObjectKeys.size > 0) {
+      void releaseAdminRequest("/api/release/cleanup", {
+        objectKeys: [...releaseSessionObjectKeys],
+      }).catch(() => undefined);
+      setReleaseSessionObjectKeys(new Set());
+    }
+    previousEditorRef.current = editor;
+  }, [editor, releaseSessionObjectKeys]);
   const [mediaPicker, setMediaPicker] = useState<MediaPickerState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
@@ -4549,6 +4574,12 @@ export function AdminPage() {
           `Unable to clean up unsaved blog media: ${caught instanceof Error ? caught.message : String(caught)}`,
         );
       });
+    }
+    if (releaseSessionObjectKeys.size > 0) {
+      void releaseAdminRequest("/api/release/cleanup", {
+        objectKeys: [...releaseSessionObjectKeys],
+      }).catch(() => undefined);
+      setReleaseSessionObjectKeys(new Set());
     }
     void cleanupPendingProjectUploads(pendingUploads).catch((caught) => {
       setLoginError(
@@ -5435,6 +5466,7 @@ export function AdminPage() {
       setStaged(new Map());
       setStagedMediaDeletions(new Set());
       setPendingUploads(new Map());
+      setReleaseSessionObjectKeys(new Set());
       const activeEditorChange = editor
         ? changes.find(
             (change) =>
@@ -5566,6 +5598,10 @@ export function AdminPage() {
 
   const discardAndContinue = () => {
     if (!pendingNavigation || actionBusy) return;
+    if (releaseSessionObjectKeys.size > 0) {
+      void releaseAdminRequest("/api/release/cleanup", { objectKeys: [...releaseSessionObjectKeys] }).catch(() => undefined);
+      setReleaseSessionObjectKeys(new Set());
+    }
     void cleanupPendingProjectUploads(pendingUploads).catch((caught) => {
       setError(`Unable to clean up discarded project media: ${caught instanceof Error ? caught.message : String(caught)}`);
     });
@@ -5616,6 +5652,10 @@ export function AdminPage() {
   const discardAll = () => {
     if (staged.size === 0 && stagedMediaDeletions.size === 0) return;
     if (!window.confirm("Discard every staged database change and uncommitted media deletion?")) return;
+    if (releaseSessionObjectKeys.size > 0) {
+      void releaseAdminRequest("/api/release/cleanup", { objectKeys: [...releaseSessionObjectKeys] }).catch(() => undefined);
+      setReleaseSessionObjectKeys(new Set());
+    }
     void cleanupPendingProjectUploads(pendingUploads).catch((caught) => {
       setError(`Unable to clean up discarded project media: ${caught instanceof Error ? caught.message : String(caught)}`);
     });
@@ -6314,6 +6354,16 @@ export function AdminPage() {
                     contributors={availableContributors}
                     onCreateContributor={createContributor}
                     onChange={(record) => saveRecord("project_changelogs", editor.key, editor.operation, record)}
+                    releaseSessionObjectKeys={releaseSessionObjectKeys}
+                    onReleaseSessionKey={(objectKey) => setReleaseSessionObjectKeys((current) => new Set(current).add(objectKey))}
+                    onReleaseCleanup={(objectKey) => {
+                      void releaseAdminRequest("/api/release/cleanup", { objectKey }).catch(() => undefined);
+                      setReleaseSessionObjectKeys((current) => {
+                        const next = new Set(current);
+                        next.delete(objectKey);
+                        return next;
+                      });
+                    }}
                   />
                 ) : editor?.table === "contributors" ? (
                   <ContributorEditor

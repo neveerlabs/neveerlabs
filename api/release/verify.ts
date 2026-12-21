@@ -1,15 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { hasValidSession } from "../../src/server/admin-handler.js";
-import { headObject } from "../../src/server/b2-client.js";
-
-interface VerifyBody {
-  objectKey?: unknown;
-  projectId?: unknown;
-  changelogId?: unknown;
-  name?: unknown;
-  contentType?: unknown;
-  size?: unknown;
-}
+import { getPublicUrl, headObject } from "../../src/server/supabase-b-client.js";
 
 export default async function handler(request: VercelRequest, response: VercelResponse) {
   if (request.method !== "POST") {
@@ -25,45 +16,29 @@ export default async function handler(request: VercelRequest, response: VercelRe
     response.status(401).json({ error: "Admin authentication is required." });
     return;
   }
-
-  const body = request.body as VerifyBody | undefined;
+  const body = request.body as { objectKey?: unknown; name?: unknown; contentType?: unknown; size?: unknown } | undefined;
   const objectKey = typeof body?.objectKey === "string" ? body.objectKey : "";
   const name = typeof body?.name === "string" ? body.name : "";
   const contentType = typeof body?.contentType === "string" ? body.contentType : "";
   const size = typeof body?.size === "number" ? body.size : Number.NaN;
-
-  if (
-    !objectKey ||
-    objectKey.startsWith("/") ||
-    objectKey.includes("..") ||
-    objectKey.includes("\\") ||
-    !name ||
-    !Number.isSafeInteger(size)
-  ) {
+  if (!objectKey || objectKey.startsWith("/") || objectKey.includes("..") || objectKey.includes("\\") || !name || !Number.isSafeInteger(size)) {
     response.status(400).json({ error: "Invalid verification request." });
     return;
   }
-
   try {
     const head = await headObject(objectKey);
     if (!head.exists || head.size !== size) {
       response.status(409).json({
-        error: `B2 object verification failed (exists=${head.exists}, size=${head.size}, expected=${size}).`,
+        error: `Supabase B object verification failed (exists=${head.exists}, size=${head.size}, expected=${size}).`,
       });
-      return;
-    }
-
-    const workerBaseUrl = process.env.CF_WORKER_BASE_URL?.trim().replace(/\/+$/, "");
-    if (!workerBaseUrl) {
-      response.status(500).json({ error: "CF_WORKER_BASE_URL is not configured." });
       return;
     }
     response.status(200).json({
       name,
-      url: `${workerBaseUrl}/${objectKey}`,
+      url: getPublicUrl(objectKey),
       size,
       contentType,
-      provider: "b2",
+      provider: "supabase-b",
       objectKey,
     });
   } catch (error) {

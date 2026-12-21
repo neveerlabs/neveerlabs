@@ -7,6 +7,7 @@ import {
 import { isIP } from "node:net";
 import { basename, dirname, extname } from "node:path";
 import { deleteObject } from "./b2-client.js";
+import { deleteObject as deleteSupabaseBObject } from "./supabase-b-client.js";
 import { attachContributorAssignments } from "./contributor-data.js";
 import { trackDatabaseActivity } from "./database-activity.js";
 import {
@@ -630,7 +631,7 @@ function isReleaseAssets(value: unknown): boolean {
         (!("provider" in asset) ||
           asset.provider === null ||
           (typeof asset.provider === "string" &&
-            ["b2", "supabase"].includes(asset.provider))) &&
+            ["b2", "supabase", "supabase-b"].includes(asset.provider))) &&
         (!("objectKey" in asset) ||
           asset.objectKey === null ||
           (typeof asset.objectKey === "string" &&
@@ -645,7 +646,11 @@ function isReleaseAssets(value: unknown): boolean {
 function releaseAssetObjectKey(asset: unknown): string | null {
   if (!asset || typeof asset !== "object" || Array.isArray(asset)) return null;
   const record = asset as Record<string, unknown>;
-  if (record.provider !== "b2" && record.provider !== undefined) return null;
+  if (
+    record.provider !== "b2" &&
+    record.provider !== "supabase-b" &&
+    record.provider !== undefined
+  ) return null;
   if (typeof record.objectKey === "string" && record.objectKey.length > 0) {
     return record.objectKey;
   }
@@ -664,6 +669,25 @@ function b2KeysFromAssets(assets: unknown): Set<string> {
   const keys = new Set<string>();
   if (!Array.isArray(assets)) return keys;
   for (const asset of assets) {
+    if (
+      asset && typeof asset === "object" &&
+      (asset as Record<string, unknown>).provider !== "b2" &&
+      (asset as Record<string, unknown>).provider !== undefined
+    ) continue;
+    const key = releaseAssetObjectKey(asset);
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
+function supabaseBKeysFromAssets(assets: unknown): Set<string> {
+  const keys = new Set<string>();
+  if (!Array.isArray(assets)) return keys;
+  for (const asset of assets) {
+    if (
+      !asset || typeof asset !== "object" ||
+      (asset as Record<string, unknown>).provider !== "supabase-b"
+    ) continue;
     const key = releaseAssetObjectKey(asset);
     if (key) keys.add(key);
   }
@@ -1232,6 +1256,8 @@ export async function handleAdminRequest(
 
       const oldB2Keys = new Set<string>();
       const retainedB2Keys = new Set<string>();
+      const oldSupabaseBKeys = new Set<string>();
+      const retainedSupabaseBKeys = new Set<string>();
       const changelogIds = changes
         .filter((change) =>
           change && typeof change === "object" &&
@@ -1254,6 +1280,7 @@ export async function handleAdminRequest(
         if (readError) throw readError;
         for (const changelog of oldChangelogs ?? []) {
           for (const key of b2KeysFromAssets(changelog.assets)) oldB2Keys.add(key);
+          for (const key of supabaseBKeysFromAssets(changelog.assets)) oldSupabaseBKeys.add(key);
         }
       }
       const deletedProjectIds = changes
@@ -1271,6 +1298,7 @@ export async function handleAdminRequest(
         if (readError) throw readError;
         for (const changelog of projectChangelogs ?? []) {
           for (const key of b2KeysFromAssets(changelog.assets)) oldB2Keys.add(key);
+          for (const key of supabaseBKeysFromAssets(changelog.assets)) oldSupabaseBKeys.add(key);
         }
       }
       for (const change of changes) {
@@ -1283,6 +1311,9 @@ export async function handleAdminRequest(
         ) {
           for (const key of b2KeysFromAssets((record as Record<string, unknown>).assets)) {
             retainedB2Keys.add(key);
+          }
+          for (const key of supabaseBKeysFromAssets((record as Record<string, unknown>).assets)) {
+            retainedSupabaseBKeys.add(key);
           }
         }
       }
@@ -1300,6 +1331,14 @@ export async function handleAdminRequest(
           await deleteObject(key, env);
         } catch (cleanupError) {
           logSafeError("B2 release cleanup failed:", cleanupError);
+        }
+      }
+      const removedSupabaseBKeys = [...oldSupabaseBKeys].filter((key) => !retainedSupabaseBKeys.has(key));
+      for (const key of removedSupabaseBKeys) {
+        try {
+          await deleteSupabaseBObject(key, env);
+        } catch (cleanupError) {
+          logSafeError("Supabase B release cleanup failed:", cleanupError);
         }
       }
       respond(response, 200, data);

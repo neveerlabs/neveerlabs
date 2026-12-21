@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { randomUUID } from "node:crypto";
 import { hasValidSession } from "../../src/server/admin-handler.js";
-import { presignPut } from "../../src/server/b2-client.js";
+import { createSignedUploadUrl } from "../../src/server/supabase-b-client.js";
 
 const allowedTypes = new Set([
   "application/zip",
@@ -23,7 +23,8 @@ function safeFilename(filename: string): string | null {
     filename.includes("\\") ||
     filename !== filename.trim()
   ) return null;
-  return filename.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  const safe = filename.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  return safe || null;
 }
 
 export default async function handler(request: VercelRequest, response: VercelResponse) {
@@ -40,7 +41,6 @@ export default async function handler(request: VercelRequest, response: VercelRe
     response.status(401).json({ error: "Admin authentication is required." });
     return;
   }
-
   const body = request.body as { filename?: unknown; contentType?: unknown; sizeBytes?: unknown } | undefined;
   const filename = typeof body?.filename === "string" ? safeFilename(body.filename) : null;
   const contentType = typeof body?.contentType === "string" ? body.contentType : "";
@@ -53,19 +53,15 @@ export default async function handler(request: VercelRequest, response: VercelRe
     response.status(400).json({ error: "Invalid sizeBytes." });
     return;
   }
-
-  const now = new Date();
-  const year = now.getUTCFullYear();
-  const objectKey = `release/${year}/${randomUUID()}-${filename}`;
-  const expiresIn = 900;
+  const objectKey = `release/${new Date().getUTCFullYear()}/${randomUUID()}-${filename}`;
   try {
-    const uploadUrl = await presignPut(objectKey, contentType, expiresIn);
+    const signedUrl = await createSignedUploadUrl(objectKey);
     response.status(200).json({
       objectKey,
-      uploadUrl,
+      uploadUrl: signedUrl,
       method: "PUT",
       headers: { "Content-Type": contentType },
-      expiresIn,
+      expiresIn: 3600,
     });
   } catch (error) {
     response.status(500).json({

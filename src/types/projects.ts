@@ -20,7 +20,7 @@ export interface ReleaseAsset {
   url: string;
   size?: number | null;
   contentType?: string | null;
-  provider?: "b2" | "supabase" | null;
+  provider?: "b2" | "supabase" | "supabase-b" | null;
   objectKey?: string | null;
 }
 

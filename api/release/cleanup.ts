@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { hasValidSession } from "../../src/server/admin-handler.js";
-import { deleteObject } from "../../src/server/b2-client.js";
+import { deleteObject } from "../../src/server/supabase-b-client.js";
 
 export default async function handler(request: VercelRequest, response: VercelResponse) {
   if (request.method !== "POST") {
@@ -16,19 +16,32 @@ export default async function handler(request: VercelRequest, response: VercelRe
     response.status(401).json({ error: "Admin authentication is required." });
     return;
   }
-
-  const body = request.body as { objectKey?: unknown } | undefined;
-  const objectKey = typeof body?.objectKey === "string" ? body.objectKey : "";
-  if (!objectKey || objectKey.startsWith("/") || objectKey.includes("..") || objectKey.includes("\\")) {
+  const body = request.body as { objectKeys?: unknown; objectKey?: unknown } | undefined;
+  const keys = Array.isArray(body?.objectKeys)
+    ? body.objectKeys
+    : (typeof body?.objectKey === "string" ? [body.objectKey] : []);
+  const validKeys = keys.filter((key): key is string =>
+    typeof key === "string" &&
+    key.length > 0 &&
+    !key.startsWith("/") &&
+    !key.includes("..") &&
+    !key.includes("\\"),
+  );
+  if (validKeys.length !== keys.length || validKeys.length === 0) {
     response.status(400).json({ error: "Invalid objectKey." });
     return;
   }
-  try {
-    await deleteObject(objectKey);
-    response.status(200).json({ deleted: true });
-  } catch (error) {
-    response.status(500).json({
-      error: error instanceof Error ? error.message : "Unable to delete release object.",
-    });
-  }
+  const results = await Promise.all(validKeys.map(async (objectKey) => {
+    try {
+      await deleteObject(objectKey);
+      return { objectKey, deleted: true };
+    } catch (error) {
+      return {
+        objectKey,
+        deleted: false,
+        error: error instanceof Error ? error.message : "Delete failed.",
+      };
+    }
+  }));
+  response.status(results.every((result) => result.deleted) ? 200 : 207).json({ results });
 }
