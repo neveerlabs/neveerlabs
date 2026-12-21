@@ -54,6 +54,14 @@ const detailText = {
     contributors: "Contributors",
     showAll: "Show all",
     createdBy: "Created by",
+    previousProject: "Previous project",
+    nextProject: "Next project",
+    previousShort: "Prev",
+    nextShort: "Next",
+    noPreviousProject: "No previous project",
+    noNextProject: "No next project",
+    projectPage: "Project page",
+    projectNavigation: "Project navigation",
     showAllContributors: "Show all contributors",
     releasedThis: "released this",
     released: "Released",
@@ -90,6 +98,14 @@ const detailText = {
     contributors: "贡献者",
     showAll: "显示全部",
     createdBy: "创建者",
+    previousProject: "上一个项目",
+    nextProject: "下一个项目",
+    previousShort: "上一个",
+    nextShort: "下一个",
+    noPreviousProject: "没有上一个项目",
+    noNextProject: "没有下一个项目",
+    projectPage: "项目页",
+    projectNavigation: "项目导航",
     showAllContributors: "显示所有贡献者",
     releasedThis: "于",
     released: "发布于",
@@ -1366,7 +1382,7 @@ function ProjectChangelogHistory({
                       id={`release-assets-${entry.id}`}
                     >
                       {(entry.assets?.length ?? 0) > 0 ? (
-                        <div className="col-span-full divide-y divide-[#e6e5e3] border-y border-[#e6e5e3]">
+                        <div className="col-span-full divide-y divide-[#e6e5e3] border-t border-[#e6e5e3]">
                           {entry.assets?.map((asset, index) => (
                             <ReleaseAssetLink
                               asset={asset}
@@ -1396,14 +1412,18 @@ function ProjectChangelogHistory({
 export function ProjectDetailPage({
   language,
   project,
+  projects,
   loading,
   error,
+  onNavigate,
   onBack,
 }: {
   language: Language;
   project: Project | null;
+  projects: Project[];
   loading: boolean;
   error: string | null;
+  onNavigate: (name: string) => void;
   onBack: () => void;
 }) {
   const text = detailText[language];
@@ -1452,10 +1472,23 @@ export function ProjectDetailPage({
       ),
   );
   const projectContributors = project.contributors ?? [];
+  const projectIndex = projects.findIndex(
+    (candidate) => projectSlug(candidate.name) === projectSlug(project.name),
+  );
+  const previousProject = projectIndex > 0 ? projects[projectIndex - 1] : undefined;
+  const nextProject = projectIndex >= 0 ? projects[projectIndex + 1] : undefined;
+  const canShowProjectNavigation = projects.length > 0;
+  const firstVisibleProjectIndex = Math.max(
+    0,
+    Math.min(projectIndex - 2, projects.length - 5),
+  );
+  const visibleProjectPages = projectIndex >= 0
+    ? projects.slice(firstVisibleProjectIndex, firstVisibleProjectIndex + 5)
+    : [];
 
   return (
     <>
-    <article className="project-detail mx-auto w-full max-w-none px-0 pb-6 pt-2 md:px-5 md:pt-5 lg:-mt-2 lg:pt-0">
+    <article className="project-detail mx-auto w-full max-w-none px-0 pb-4 pt-2 md:px-5 md:pt-5 lg:-mt-2 lg:pt-0">
       <header className="border-b-0 pb-0 lg:border-b lg:border-[#e6e5e3] lg:pb-1">
         <div className="flex flex-col gap-0 lg:flex-row lg:items-end lg:justify-between lg:gap-3">
           <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -1527,7 +1560,7 @@ export function ProjectDetailPage({
         )}
       </div>
 
-      <section className="mt-4 pb-3 lg:pb-0">
+      <section className="mt-4 pb-1 md:pb-3 lg:pb-0">
         <MarkdownContent source={projectDescription(project, language)} />
         {latestChangelog && (
           <section className="mt-3 lg:hidden">
@@ -1591,8 +1624,71 @@ export function ProjectDetailPage({
             </div>
           </section>
         )}
-        <div className="mt-2 flex justify-end">
-          <div className="flex flex-col items-end gap-0.5 text-xs text-[#76777c]">
+        <div className="mt-1 flex justify-end md:grid md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-center">
+          {canShowProjectNavigation && (
+            <nav
+              aria-label={text.projectNavigation}
+              className="hidden items-center gap-3 md:col-start-2 md:flex md:translate-y-2"
+            >
+              <button
+                aria-label={
+                  previousProject
+                    ? `${text.previousProject}: ${previousProject.name}`
+                    : text.noPreviousProject
+                }
+                className="inline-flex items-center gap-1 px-1 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-[#76777c] transition-colors hover:text-[#1a1918] focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed] disabled:cursor-not-allowed disabled:text-[#c9c7c3]"
+                disabled={!previousProject}
+                onClick={() => {
+                  if (previousProject) onNavigate(previousProject.name);
+                }}
+                type="button"
+              >
+                <ChevronLeft aria-hidden="true" size={14} />
+                {text.previousShort}
+              </button>
+              <div className="flex items-center gap-2">
+                {visibleProjectPages.map((pageProject, index) => {
+                  const pageNumber = firstVisibleProjectIndex + index + 1;
+                  const isCurrentPage = pageNumber === projectIndex + 1;
+
+                  return (
+                    <button
+                      aria-current={isCurrentPage ? "page" : undefined}
+                      aria-label={`${text.projectPage} ${pageNumber}: ${pageProject.name}`}
+                      className={`min-w-5 px-1 py-1 text-center text-xs transition-colors focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed] disabled:cursor-default ${
+                        isCurrentPage
+                          ? "font-semibold text-[#1a1918] underline underline-offset-4"
+                          : "text-[#76777c] hover:text-[#1a1918]"
+                      }`}
+                      disabled={isCurrentPage}
+                      key={pageProject.id}
+                      onClick={() => onNavigate(pageProject.name)}
+                      type="button"
+                    >
+                      {pageNumber}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                aria-label={
+                  nextProject
+                    ? `${text.nextProject}: ${nextProject.name}`
+                    : text.noNextProject
+                }
+                className="inline-flex items-center gap-1 px-1 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-[#76777c] transition-colors hover:text-[#1a1918] focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed] disabled:cursor-not-allowed disabled:text-[#c9c7c3]"
+                disabled={!nextProject}
+                onClick={() => {
+                  if (nextProject) onNavigate(nextProject.name);
+                }}
+                type="button"
+              >
+                {text.nextShort}
+                <ChevronRight aria-hidden="true" size={14} />
+              </button>
+            </nav>
+          )}
+          <div className="flex flex-col items-end gap-0.5 text-xs text-[#76777c] md:col-start-3 md:justify-self-end">
             <div className="flex items-center gap-1">
               {projectContributors.length > 0 ? (
                 <>
@@ -1732,7 +1828,7 @@ function ProjectReleaseDetailContent({
             id={`release-detail-assets-${entry.id}`}
           >
             {(entry.assets?.length ?? 0) > 0 ? (
-              <div className="divide-y divide-[#e6e5e3] border-y border-[#e6e5e3]">
+              <div className="divide-y divide-[#e6e5e3] border-t border-[#e6e5e3]">
                 {entry.assets?.map((asset, index) => (
                   <ReleaseAssetLink
                     asset={asset}
@@ -1802,7 +1898,7 @@ export function ProjectReleaseDetailPage({
 
   if (!selectedRelease) {
     return (
-      <article className="project-detail mx-auto w-full max-w-none px-0 pb-20 pt-3 md:px-5 md:pt-5 lg:-mt-2 lg:pt-0">
+      <article className="project-detail mx-auto w-full max-w-none px-0 pb-4 pt-3 md:px-5 md:pt-5 lg:-mt-2 lg:pt-0">
         <nav aria-label={language === "en" ? "Release breadcrumb" : "版本面包屑"} className="hidden items-center gap-2 border-b border-[#e6e5e3] pb-3 text-sm text-[#76777c] lg:flex">
           <button
             className="font-medium text-[#454440] hover:text-[#4774ed] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
@@ -1822,7 +1918,7 @@ export function ProjectReleaseDetailPage({
   }
 
   return (
-    <article className="project-detail mx-auto w-full max-w-[1120px] px-0 pb-8 pt-2 md:px-0 md:pt-5 lg:-mt-2 lg:pt-0">
+    <article className="project-detail mx-auto w-full max-w-[1120px] px-0 pb-0 pt-2 md:px-0 md:pt-5 lg:-mt-2 lg:pt-0">
       <nav aria-label={language === "en" ? "Release breadcrumb" : "版本面包屑"} className="hidden items-center gap-2 border-b border-[#e6e5e3] pb-3 text-sm text-[#76777c] lg:flex">
         <button
           className="font-medium text-[#454440] hover:text-[#4774ed] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed]"
@@ -1898,7 +1994,7 @@ export function ProjectReleasesPage({
 
   return (
     <>
-      <article className="project-detail mx-auto w-full max-w-none px-0 pb-20 pt-2 md:px-5 md:pt-5 lg:-mt-2 lg:pt-0">
+      <article className="project-detail mx-auto w-full max-w-none px-0 pb-0 pt-2 md:px-5 md:pt-5 lg:-mt-2 lg:pt-0">
         <header className="project-releases-sticky-header hidden border-b border-[#c9c7c3] bg-[#fbfaf8] py-2 lg:sticky lg:top-0 lg:z-10 lg:block">
           <div className="flex items-end justify-between gap-4">
             <h1 className="min-w-0 text-[26px] font-bold tracking-tight text-[#1a1918] sm:text-[32px] lg:leading-none">

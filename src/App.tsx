@@ -881,7 +881,7 @@ function HomePage({
   const dateLocale = language === "zh" ? "zh-CN" : "en-US";
 
   return (
-    <div className="pb-6 md:pb-8">
+    <div>
       <div className="home-hero-canvas relative left-1/2 right-1/2 -ml-[50vw] -mr-[50vw] w-screen">
         <div className="relative z-10 mx-auto w-full max-w-[1260px] px-2 pt-0 pb-2 md:px-4">
           <section
@@ -1338,8 +1338,10 @@ function PageSections({
         error={projectsError}
         language={language}
         loading={projectsLoading}
+        onNavigate={onProjectNavigate}
         onBack={onProjectsBack}
         project={project}
+        projects={projects}
       />
     );
   }
@@ -1626,6 +1628,30 @@ function PortfolioApp() {
 
     return () => controller.abort();
   }, [currentPage, projectName]);
+
+  useEffect(() => {
+    if (currentPage !== "project-detail" || hasLoadedProjects.current) return;
+
+    const controller = new AbortController();
+    void fetch("/api/projects", { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`Projects API returned ${response.status}.`);
+        }
+        const data = (await response.json()) as Project[];
+        if (!Array.isArray(data)) {
+          throw new Error("Projects API returned an invalid response.");
+        }
+        setProjects(data);
+        hasLoadedProjects.current = true;
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        console.error("Unable to load project list for detail navigation:", error);
+      });
+
+    return () => controller.abort();
+  }, [currentPage]);
 
   useEffect(() => {
     const initialLanguage =

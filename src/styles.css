@@ -1170,7 +1170,7 @@ a.footer-link:hover {
 
 .home-releases-section {
   margin-top: clamp(36px, 5vw, 62px);
-  padding-bottom: clamp(30px, 4vw, 50px);
+  padding-bottom: 0;
   color: #22242b;
 }
 
@@ -1254,6 +1254,10 @@ a.footer-link:hover {
   gap: 18px;
   padding: 25px 4px;
   border-bottom: 1px solid #dedde1;
+}
+
+.home-release-row:last-child {
+  border-bottom: 0;
 }
 
 .home-release-main-link {
@@ -1652,7 +1656,6 @@ a.footer-link:hover {
 
   .home-releases-section {
     margin-top: 38px;
-    padding-bottom: 32px;
   }
 
   .home-releases-heading {
