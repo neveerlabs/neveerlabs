@@ -2562,12 +2562,6 @@ function ChangelogEditor({
                     className="admin-inline-button"
                     type="button"
                     onClick={() => {
-                      if (asset.provider === "b2" && asset.objectKey) {
-                        void releaseAdminRequest("/api/release/cleanup", { objectKey: asset.objectKey })
-                          .catch((caught) => setReleaseUploadError(
-                            `Unable to clean up ${asset.name}: ${caught instanceof Error ? caught.message : String(caught)}`,
-                          ));
-                      }
                       update({
                         assets: (record.assets ?? []).filter((_, itemIndex) => itemIndex !== index),
                       });

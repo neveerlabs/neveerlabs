@@ -90,11 +90,11 @@ export async function headObject(
 export async function getObjectStream(
   key: string,
   env: Environment = process.env,
-): Promise<{ stream: ReadableStream<Uint8Array>; size?: number; contentType?: string }> {
+): Promise<{ stream: ReadableStream; size?: number; contentType?: string }> {
   const { client, bucket } = b2Client(env);
   const result = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
   if (!result.Body) throw new Error(`Object not found: ${key}`);
-  const body = result.Body as { transformToWebStream?: () => ReadableStream<Uint8Array> };
+  const body = result.Body as { transformToWebStream?: () => ReadableStream };
   if (!body.transformToWebStream) throw new Error("B2 object body does not support streaming.");
   return {
     stream: body.transformToWebStream(),

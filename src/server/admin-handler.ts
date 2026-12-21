@@ -6,6 +6,7 @@ import {
 } from "node:crypto";
 import { isIP } from "node:net";
 import { basename, dirname, extname } from "node:path";
+import { deleteObject } from "./b2-client.js";
 import { attachContributorAssignments } from "./contributor-data.js";
 import { trackDatabaseActivity } from "./database-activity.js";
 import {
@@ -641,6 +642,34 @@ function isReleaseAssets(value: unknown): boolean {
       ));
 }
 
+function releaseAssetObjectKey(asset: unknown): string | null {
+  if (!asset || typeof asset !== "object" || Array.isArray(asset)) return null;
+  const record = asset as Record<string, unknown>;
+  if (record.provider !== "b2" && record.provider !== undefined) return null;
+  if (typeof record.objectKey === "string" && record.objectKey.length > 0) {
+    return record.objectKey;
+  }
+  if (typeof record.url !== "string") return null;
+  try {
+    const pathname = new URL(record.url).pathname;
+    const marker = "/release/";
+    const index = pathname.indexOf(marker);
+    return index >= 0 ? pathname.slice(index + 1) : null;
+  } catch {
+    return null;
+  }
+}
+
+function b2KeysFromAssets(assets: unknown): Set<string> {
+  const keys = new Set<string>();
+  if (!Array.isArray(assets)) return keys;
+  for (const asset of assets) {
+    const key = releaseAssetObjectKey(asset);
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
 function isValidCommitRecord(
   table: keyof typeof commitRecordFields,
   record: Record<string, unknown>,
@@ -1201,12 +1230,77 @@ export async function handleAdminRequest(
         return;
       }
 
+      const oldB2Keys = new Set<string>();
+      const retainedB2Keys = new Set<string>();
+      const changelogIds = changes
+        .filter((change) =>
+          change && typeof change === "object" &&
+          (change as Record<string, unknown>).table === "project_changelogs")
+        .map((change) => {
+          const value = change as Record<string, unknown>;
+          const record = value.record;
+          return (typeof value.id === "string"
+            ? value.id
+            : record && typeof record === "object"
+              ? (record as Record<string, unknown>).id as string | undefined
+              : undefined);
+        })
+        .filter((id): id is string => Boolean(id));
+      if (changelogIds.length > 0) {
+        const { data: oldChangelogs, error: readError } = await supabase
+          .from("project_changelogs")
+          .select("id,assets")
+          .in("id", changelogIds);
+        if (readError) throw readError;
+        for (const changelog of oldChangelogs ?? []) {
+          for (const key of b2KeysFromAssets(changelog.assets)) oldB2Keys.add(key);
+        }
+      }
+      const deletedProjectIds = changes
+        .filter((change) =>
+          change && typeof change === "object" &&
+          (change as Record<string, unknown>).table === "projects" &&
+          (change as Record<string, unknown>).operation === "delete")
+        .map((change) => (change as Record<string, unknown>).id as string | undefined)
+        .filter((id): id is string => Boolean(id));
+      if (deletedProjectIds.length > 0) {
+        const { data: projectChangelogs, error: readError } = await supabase
+          .from("project_changelogs")
+          .select("assets")
+          .in("project_id", deletedProjectIds);
+        if (readError) throw readError;
+        for (const changelog of projectChangelogs ?? []) {
+          for (const key of b2KeysFromAssets(changelog.assets)) oldB2Keys.add(key);
+        }
+      }
+      for (const change of changes) {
+        if (!change || typeof change !== "object") continue;
+        const record = (change as Record<string, unknown>).record;
+        if (
+          (change as Record<string, unknown>).table === "project_changelogs" &&
+          (change as Record<string, unknown>).operation !== "delete" &&
+          record && typeof record === "object"
+        ) {
+          for (const key of b2KeysFromAssets((record as Record<string, unknown>).assets)) {
+            retainedB2Keys.add(key);
+          }
+        }
+      }
+
       const { data, error } = await supabase.rpc("apply_projects_commit", {
         p_changes: changes,
       });
       if (error) {
         respond(response, 422, { error: "The commit data was rejected." });
         return;
+      }
+      const removedB2Keys = [...oldB2Keys].filter((key) => !retainedB2Keys.has(key));
+      for (const key of removedB2Keys) {
+        try {
+          await deleteObject(key, env);
+        } catch (cleanupError) {
+          logSafeError("B2 release cleanup failed:", cleanupError);
+        }
       }
       respond(response, 200, data);
       return;
