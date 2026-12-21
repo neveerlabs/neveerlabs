@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { timingSafeEqual } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
 import {
   createServiceRoleClient,
   logSafeError,
@@ -45,6 +46,8 @@ export async function handleDatabaseKeepalive(
     return;
   }
 
+  let aStatus: unknown;
+  let aError = false;
   try {
     const supabase = createServiceRoleClient(env);
     const { data, error } = await supabase.rpc("run_database_keepalive");
@@ -52,12 +55,40 @@ export async function handleDatabaseKeepalive(
     if (!Array.isArray(data) || !data[0]) {
       throw new Error("Database keepalive returned no status.");
     }
-
-    response.status(200).json(data[0]);
+    aStatus = data[0];
   } catch (error) {
     logSafeError("Database keepalive failed:", error);
-    response.status(503).json({ error: "Database keepalive is temporarily unavailable." });
+    aError = true;
   }
+
+  let bStatus: unknown;
+  const bUrl = env.SUPABASE_B_URL?.trim();
+  const bKey = env.SUPABASE_B_SERVICE_ROLE_KEY?.trim();
+  if (!bUrl || !bKey) {
+    bStatus = { status: "skipped", reason: "SUPABASE_B env is not configured." };
+  } else {
+    try {
+      const supabaseB = createClient(bUrl, bKey, { auth: { persistSession: false } });
+      const { data, error } = await supabaseB.rpc("run_database_keepalive_b");
+      if (error) throw error;
+      if (!Array.isArray(data) || !data[0]) {
+        throw new Error("Supabase B keepalive returned no status.");
+      }
+      bStatus = data[0];
+    } catch (error) {
+      logSafeError("Supabase B database keepalive failed:", error);
+      bStatus = { status: "error" };
+    }
+  }
+
+  if (aError) {
+    response.status(503).json({
+      a: { status: "error" },
+      b: bStatus,
+    });
+    return;
+  }
+  response.status(200).json({ a: aStatus, b: bStatus });
 }
 
 export default async function databaseKeepaliveHandler(

@@ -2126,9 +2126,9 @@ function PortfolioApp() {
         <div className="footer-bottom">
           <span>
             <span className="footer-bottom-desktop">
-              © 2026 Neverlabs · Operating since 2026. All rights reserved.
+              © 2027 Neverlabs · Operating since 2027. All rights reserved.
             </span>
-            <span className="footer-bottom-mobile">© 2026 Neverlabs. All rights reserved.</span>
+            <span className="footer-bottom-mobile">© 2027 Neverlabs. All rights reserved.</span>
           </span>
           <a
             href={privacyUrl}
