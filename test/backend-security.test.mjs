@@ -86,6 +86,11 @@ class FakeQuery {
     return this;
   }
 
+  delete() {
+    this.operation = "delete";
+    return this;
+  }
+
   update(values) {
     this.operation = "update";
     this.payload = values;
@@ -122,7 +127,13 @@ class FakeQuery {
 
   selectedRows() {
     if (this.operation === "insert") {
-      const row = { id: `test-blog-${this.rows.length + 1}`, ...this.payload };
+      const row = {
+        id: `test-blog-${this.rows.length + 1}`,
+        ...(this.table === "pending_storage_cleanup"
+          ? { status: "pending", attempts: 0 }
+          : {}),
+        ...this.payload,
+      };
       this.rows.push(row);
       this.operation = "select";
       return this.columns === "*"
@@ -136,6 +147,12 @@ class FakeQuery {
     const rows = this.rows.filter((row) => this.filters.every((filter) => filter(row)));
     if (this.operation === "update") {
       rows.forEach((row) => Object.assign(row, this.payload));
+      this.operation = "select";
+    } else if (this.operation === "delete") {
+      for (const row of rows) {
+        const index = this.rows.indexOf(row);
+        if (index !== -1) this.rows.splice(index, 1);
+      }
       this.operation = "select";
     }
     if (this.columns === "*") return rows;
@@ -204,7 +221,8 @@ function fakeClient(rows, calls = [], loginRateLimits = new Map()) {
       },
     },
     from(table) {
-      return new FakeQuery(table, rows[table] ?? [], calls);
+      rows[table] ??= [];
+      return new FakeQuery(table, rows[table], calls);
     },
   };
 }
@@ -1050,6 +1068,43 @@ describe("public data and validation boundaries", () => {
       published_at: "2026-02-31T09:30:00Z",
     });
     assert.equal(invalidCalendarDate.statusCode, 422);
+  });
+
+  it("deletes only Supabase blog covers after the row is removed", async () => {
+    const cookie = await adminSessionCookie();
+    const id = "550e8400-e29b-41d4-a716-446655440000";
+    const coverKey = "admin/2026/blog-cover.webp";
+    const rows = {
+      blog_posts: [{
+        id,
+        cover_image: `https://supabase.example/storage/v1/object/public/project-media/${coverKey}`,
+      }],
+    };
+    const client = fakeClient(rows);
+    const response = responseMock();
+    await blog.handleBlogAdminRequest(
+      requestMock({
+        method: "DELETE",
+        url: `/api/admin/blog?id=${id}`,
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          cookie,
+        },
+      }),
+      response,
+      { ...env, SUPABASE_URL: "https://supabase.example" },
+      () => client,
+    );
+
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(rows.blog_posts, []);
+    assert.deepEqual(response.body.cleanedStorage, [{
+      target: "media",
+      bucket: "project-media",
+      objectKey: coverKey,
+    }]);
+    assert.equal(rows.pending_storage_cleanup[0].status, "resolved");
   });
 
   it("includes public and private projects in listings and detail lookups", async () => {

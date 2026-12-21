@@ -5,6 +5,7 @@ import {
   createServiceRoleClient,
   logSafeError,
 } from "../src/server/security.js";
+import { processPendingCleanups } from "../src/server/storage-cleanup.js";
 
 type Environment = Record<string, string | undefined>;
 
@@ -48,9 +49,10 @@ export async function handleDatabaseKeepalive(
 
   let aStatus: unknown;
   let aError = false;
+  let supabaseA: ReturnType<typeof createServiceRoleClient> | undefined;
   try {
-    const supabase = createServiceRoleClient(env);
-    const { data, error } = await supabase.rpc("run_database_keepalive");
+    supabaseA = createServiceRoleClient(env);
+    const { data, error } = await supabaseA.rpc("run_database_keepalive");
     if (error) throw error;
     if (!Array.isArray(data) || !data[0]) {
       throw new Error("Database keepalive returned no status.");
@@ -59,6 +61,17 @@ export async function handleDatabaseKeepalive(
   } catch (error) {
     logSafeError("Database keepalive failed:", error);
     aError = true;
+  }
+
+  let storageCleanup: unknown;
+  let storageCleanupError = false;
+  try {
+    if (!supabaseA) throw new Error("Supabase A client is unavailable.");
+    storageCleanup = await processPendingCleanups(supabaseA, { env, limit: 10 });
+  } catch (error) {
+    logSafeError("Pending storage cleanup failed:", error);
+    storageCleanup = { status: "error" };
+    storageCleanupError = true;
   }
 
   let bStatus: unknown;
@@ -81,14 +94,15 @@ export async function handleDatabaseKeepalive(
     }
   }
 
-  if (aError) {
+  if (aError || storageCleanupError) {
     response.status(503).json({
-      a: { status: "error" },
+      a: aError ? { status: "error" } : aStatus,
       b: bStatus,
+      storageCleanup,
     });
     return;
   }
-  response.status(200).json({ a: aStatus, b: bStatus });
+  response.status(200).json({ a: aStatus, b: bStatus, storageCleanup });
 }
 
 export default async function databaseKeepaliveHandler(

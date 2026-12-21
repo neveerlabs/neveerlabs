@@ -15,6 +15,14 @@ import {
   ServerConfigurationError,
   type Environment,
 } from "./security.js";
+import {
+  enqueueCleanup,
+  mediaObjectKeyFromUrl,
+  skipCleanup,
+  tryCleanupNow,
+  type CleanupResult,
+  type CleanupRequest,
+} from "./storage-cleanup.js";
 
 type LocalizedText = { en: string; zh: string };
 type BlogPostFields = {
@@ -403,18 +411,90 @@ export async function handleBlogAdminRequest(
     }
 
     if (method === "DELETE") {
+      const { data: post, error: readError } = await supabase
+        .from("blog_posts")
+        .select("id,cover_image")
+        .eq("id", id)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (!post) {
+        respond(response, 404, { error: "Blog post not found." });
+        return;
+      }
+
+      const coverKey = mediaObjectKeyFromUrl(post.cover_image, env);
+      const cleanupRequest: CleanupRequest | null = coverKey
+        ? { target: "media", bucket: "project-media", objectKey: coverKey, reason: "blog_delete" }
+        : null;
+      if (cleanupRequest) {
+        try {
+          await enqueueCleanup(supabase, cleanupRequest);
+        } catch (error) {
+          logSafeError("Blog cover cleanup could not be queued:", error);
+          respond(response, 503, {
+            error: "Blog post was not deleted because cover cleanup could not be queued.",
+          });
+          return;
+        }
+      }
+
       const { data, error } = await supabase
         .from("blog_posts")
         .delete()
         .eq("id", id)
         .select("id")
         .maybeSingle();
-      if (error) throw error;
+      if (error) {
+        if (cleanupRequest) {
+          try {
+            await skipCleanup(supabase, cleanupRequest);
+          } catch (cleanupError) {
+            logSafeError("Blog cover cleanup queue could not be cancelled:", cleanupError);
+          }
+        }
+        throw error;
+      }
       if (!data) {
+        if (cleanupRequest) {
+          try {
+            await skipCleanup(supabase, cleanupRequest);
+          } catch (cleanupError) {
+            logSafeError("Blog cover cleanup queue could not be cancelled:", cleanupError);
+          }
+        }
         respond(response, 404, { error: "Blog post not found." });
         return;
       }
-      respond(response, 200, { deleted: data.id });
+
+      const cleanedStorage = [];
+      const queued = [];
+      const skippedStorage = [];
+      const warnings = [];
+      if (cleanupRequest) {
+        let result: CleanupResult;
+        try {
+          result = await tryCleanupNow(supabase, cleanupRequest, { env });
+        } catch (error) {
+          logSafeError("Blog cover cleanup deferred:", error);
+          result = { status: "pending", error: "Storage cleanup deferred." };
+        }
+        if (result.status === "resolved") {
+          cleanedStorage.push({ target: "media", bucket: cleanupRequest.bucket, objectKey: cleanupRequest.objectKey });
+        } else if (result.status === "skipped") {
+          skippedStorage.push({ target: "media", bucket: cleanupRequest.bucket, objectKey: cleanupRequest.objectKey });
+          warnings.push({ target: "media", objectKey: cleanupRequest.objectKey, error: "Object remains referenced." });
+        } else {
+          queued.push({ target: "media", bucket: cleanupRequest.bucket, objectKey: cleanupRequest.objectKey });
+          warnings.push({ target: "media", objectKey: cleanupRequest.objectKey, error: result.error });
+        }
+      }
+      respond(response, 200, {
+        deleted: data.id,
+        cleanedStorage,
+        queued,
+        skippedStorage,
+        warnings,
+      });
       return;
     }
 

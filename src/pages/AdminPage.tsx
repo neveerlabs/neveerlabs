@@ -5420,6 +5420,11 @@ export function AdminPage() {
       return { table: change.table, operation: change.operation, record };
     });
 
+    let commitMediaCleanup: {
+      cleanedStorage?: Array<{ target: string; objectKey: string }>;
+      queued?: Array<{ target: string; objectKey: string }>;
+      warnings?: Array<{ target: string; objectKey: string; error: string }>;
+    } | null = null;
     if (changes.length > 0) {
       let response: Response;
       try {
@@ -5427,7 +5432,10 @@ export function AdminPage() {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ changes: payload }),
+          body: JSON.stringify({
+            changes: payload,
+            mediaPathsToDelete: [...mediaPathsToDelete],
+          }),
         });
       } catch {
         setCommitOutcomeUnknown(true);
@@ -5436,7 +5444,12 @@ export function AdminPage() {
         return false;
       }
 
-      let result: { error?: string };
+      let result: {
+        error?: string;
+        cleanedStorage?: Array<{ target: string; objectKey: string }>;
+        queued?: Array<{ target: string; objectKey: string }>;
+        warnings?: Array<{ target: string; objectKey: string; error: string }>;
+      };
       try {
         result = await response.json() as { error?: string };
       } catch {
@@ -5463,6 +5476,7 @@ export function AdminPage() {
         return false;
       }
 
+      commitMediaCleanup = result;
       setStaged(new Map());
       setStagedMediaDeletions(new Set());
       setPendingUploads(new Map());
@@ -5512,7 +5526,36 @@ export function AdminPage() {
     let mediaCleanupError = "";
     const failedMediaPaths = new Set<string>();
     const deletedMediaPaths = new Set<string>();
-    if (mediaPathsToDelete.size > 0) {
+    if (changes.length > 0 && commitMediaCleanup) {
+      for (const item of commitMediaCleanup.cleanedStorage ?? []) {
+        if (item.target === "media") deletedMediaPaths.add(item.objectKey);
+      }
+      const queuedPaths = new Set(
+        (commitMediaCleanup.queued ?? [])
+          .filter((item) => item.target === "media")
+          .map((item) => item.objectKey),
+      );
+      const skippedPaths = new Set(
+        (commitMediaCleanup.warnings ?? [])
+          .filter((item) => item.target === "media" && !queuedPaths.has(item.objectKey))
+          .map((item) => item.objectKey),
+      );
+      queuedPaths.forEach((path) => deletedMediaPaths.add(path));
+      skippedPaths.forEach((path) => failedMediaPaths.add(path));
+      setRetryMediaDeletions(new Set([...queuedPaths, ...skippedPaths]));
+      setMediaAssets((current) =>
+        current?.filter((item) => !deletedMediaPaths.has(item.path)) ?? null,
+      );
+      if (selectedMediaPath && deletedMediaPaths.has(selectedMediaPath)) {
+        setSelectedMediaPath(null);
+      }
+      if (queuedPaths.size > 0) {
+        mediaCleanupError = "Some media cleanup was queued for background retry.";
+      }
+      if (skippedPaths.size > 0) {
+        mediaCleanupError = "Some media files remain referenced and were not deleted.";
+      }
+    } else if (mediaPathsToDelete.size > 0) {
       const paths = [...mediaPathsToDelete];
       const cleanupErrors: string[] = [];
       for (let offset = 0; offset < paths.length; offset += 1000) {
@@ -5543,9 +5586,13 @@ export function AdminPage() {
       const names = [...failedMediaPaths]
         .map((path) => path.split("/").at(-1))
         .join(", ");
-      setError(
-        `${changes.length > 0 ? "Changes committed, but " : ""}Media cleanup failed: ${names} — ${mediaCleanupError}`,
-      );
+      if (failedMediaPaths.size > 0) {
+        setError(
+          `${changes.length > 0 ? "Changes committed, but " : ""}Media cleanup needs attention: ${names} — ${mediaCleanupError}`,
+        );
+      } else {
+        setNotice(mediaCleanupError);
+      }
     } else {
       setNotice(changes.length > 0
         ? "Changes committed"

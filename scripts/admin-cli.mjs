@@ -7,6 +7,13 @@ import { stdin, stdout } from "node:process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { extname, basename } from "node:path";
+import {
+  enqueueCleanup,
+  listPendingCleanups,
+  processPendingCleanups,
+  skipCleanup,
+  tryCleanupNow,
+} from "../src/server/storage-cleanup-core.mjs";
 
 const samplePosts = [
   {
@@ -125,6 +132,8 @@ Examples:
   npm run admin:cli -- changelogs list
   npm run admin:cli -- contributors list
   npm run admin:cli -- storage list --target media --prefix admin
+  npm run admin:cli -- storage cleanup-pending --dry-run
+  npm run admin:cli -- storage cleanup-pending --yes
   npm run admin:cli -- storage upload --target release --file ./file.zip --dry-run
   npm run admin:cli -- commit --file ./changes.json --dry-run
   npm run admin:cli -- status
@@ -516,6 +525,27 @@ async function handleStatus() {
 }
 
 async function handleStorage(resource, action, options) {
+  if (action === "cleanup-pending") {
+    const supabaseA = createSupabaseClient();
+    const limit = options.limit === undefined ? 100 : Number(options.limit);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
+      throw new Error("--limit must be an integer between 1 and 1000.");
+    }
+    if (options.yes !== true || options["dry-run"] === true) {
+      const pending = await listPendingCleanups(supabaseA, { limit });
+      printJson({ dryRun: true, pending });
+      return;
+    }
+    const summary = await processPendingCleanups(supabaseA, {
+      env: process.env,
+      limit,
+    });
+    const pending = await listPendingCleanups(supabaseA, { limit });
+    printJson({ ...summary, pending });
+    if (summary.failed > 0) process.exitCode = 1;
+    return;
+  }
+
   const target = options.target;
   if (target !== "media" && target !== "release") throw new Error("--target media|release is required.");
   const supabase = target === "media" ? createSupabaseClient() : createSupabaseBClient();
@@ -632,15 +662,22 @@ async function handleChangelogs(action, options) {
       printJson({ dryRun: true, change: { table: "project_changelogs", operation: action === "create" ? "insert" : "update", record: values } });
       return;
     }
+    const newAssetKeys = new Set(collectB2KeysFromAssets(values.assets));
+    const removedKeys = action === "update"
+      ? oldAssetKeys.filter((key) => !newAssetKeys.has(key))
+      : [];
+    const cleanupRequests = releaseCleanupRequests(removedKeys, "asset_remove");
+    const newlyQueued = await enqueueCliCleanupRequests(supabase, cleanupRequests);
     const { data, error } = await supabase.rpc("apply_projects_commit", {
       p_changes: [{ table: "project_changelogs", operation: action === "create" ? "insert" : "update", record: values }],
     });
-    if (error) throw error;
+    if (error) {
+      await cancelCliCleanupRequests(supabase, newlyQueued);
+      throw error;
+    }
     if (action === "update") {
-      const newAssetKeys = new Set(collectB2KeysFromAssets(values.assets));
-      const removedKeys = oldAssetKeys.filter((key) => !newAssetKeys.has(key));
-      const cleanup = await cleanupB2Keys(removedKeys);
-      printJson({ applied: data, cleanedStorage: cleanup.cleanedStorage, warnings: cleanup.warnings });
+      const cleanup = await runCliCleanupRequests(supabase, cleanupRequests);
+      printJson({ applied: data, ...cleanup });
       if (cleanup.warnings.length > 0) process.exitCode = 1;
     } else {
       printJson(data);
@@ -659,12 +696,17 @@ async function handleChangelogs(action, options) {
       printJson({ dryRun: true, change: { table: "project_changelogs", operation: "delete", id: options.id }, cleanupKeys: keys });
       return;
     }
+    const cleanupRequests = releaseCleanupRequests(keys, "changelog_delete");
+    const newlyQueued = await enqueueCliCleanupRequests(supabase, cleanupRequests);
     const { data, error } = await supabase.rpc("apply_projects_commit", {
       p_changes: [{ table: "project_changelogs", operation: "delete", id: options.id }],
     });
-    if (error) throw error;
-    const cleanup = await cleanupB2Keys(keys);
-    printJson({ applied: data, cleanedStorage: cleanup.cleanedStorage, warnings: cleanup.warnings });
+    if (error) {
+      await cancelCliCleanupRequests(supabase, newlyQueued);
+      throw error;
+    }
+    const cleanup = await runCliCleanupRequests(supabase, cleanupRequests);
+    printJson({ applied: data, ...cleanup });
     if (cleanup.warnings.length > 0) process.exitCode = 1;
     return;
   }
@@ -726,13 +768,18 @@ async function handleChangelogs(action, options) {
       return;
     }
     const remaining = assets.filter((asset) => !removed.includes(asset));
+    const keys = removed.map((asset) => asset.objectKey).filter(Boolean);
+    const cleanupRequests = releaseCleanupRequests(keys, "asset_remove");
+    const newlyQueued = await enqueueCliCleanupRequests(supabase, cleanupRequests);
     const { data, error } = await supabase.rpc("apply_projects_commit", {
       p_changes: [{ table: "project_changelogs", operation: "update", record: { ...changelog, assets: remaining } }],
     });
-    if (error) throw error;
-    const keys = removed.map((asset) => asset.objectKey).filter(Boolean);
-    const cleanup = await cleanupB2Keys(keys);
-    printJson({ applied: data, cleanedStorage: cleanup.cleanedStorage, warnings: cleanup.warnings });
+    if (error) {
+      await cancelCliCleanupRequests(supabase, newlyQueued);
+      throw error;
+    }
+    const cleanup = await runCliCleanupRequests(supabase, cleanupRequests);
+    printJson({ applied: data, ...cleanup });
     if (cleanup.warnings.length > 0) process.exitCode = 1;
     return;
   }
@@ -863,21 +910,63 @@ async function handleCommit(options) {
       }
     }
   }
-  const { data, error } = await supabase.rpc("apply_projects_commit", { p_changes: changes });
-  if (error) throw error;
   const removedKeys = [...oldKeys].filter((key) => !retainedKeys.has(key));
   const cleanedStorage = [];
+  const queued = [];
+  const skippedStorage = [];
   const warnings = [];
-  if (removedKeys.length > 0) {
-    const supabaseB = createSupabaseBClient();
-    const bucket = process.env.SUPABASE_B_BUCKET?.trim() || "neverlabs-releases";
-    for (const key of removedKeys) {
-      const { error: cleanupError } = await supabaseB.storage.from(bucket).remove([key]);
-      if (cleanupError) warnings.push({ objectKey: key, error: "storage cleanup failed" });
-      else cleanedStorage.push(key);
+  const bucket = process.env.SUPABASE_B_BUCKET?.trim() || "neverlabs-releases";
+  const cleanupRequests = removedKeys.map((objectKey) => ({
+    target: "release",
+    bucket,
+    objectKey,
+    reason: "asset_remove",
+  }));
+  const newlyQueued = [];
+  try {
+    for (const request of cleanupRequests) {
+      const result = await enqueueCleanup(supabase, request);
+      if (!result.alreadyQueued) newlyQueued.push(request);
+    }
+  } catch (error) {
+    for (const request of newlyQueued) {
+      try {
+        await skipCleanup(supabase, request, "Cleanup enqueue failed; storage retained.");
+      } catch {
+        console.error("Could not cancel pending release cleanup; the object was not removed.");
+      }
+    }
+    throw error;
+  }
+  const { data, error } = await supabase.rpc("apply_projects_commit", { p_changes: changes });
+  if (error) {
+    for (const request of newlyQueued) {
+      try {
+        await skipCleanup(supabase, request);
+      } catch {
+        console.error("Could not cancel pending release cleanup; the object was not removed.");
+      }
+    }
+    throw error;
+  }
+  for (const request of cleanupRequests) {
+    let result;
+    try {
+      result = await tryCleanupNow(supabase, request, { env: process.env });
+    } catch {
+      result = { status: "pending", error: "Storage cleanup deferred." };
+    }
+    if (result.status === "resolved") {
+      cleanedStorage.push({ target: request.target, bucket: request.bucket, objectKey: request.objectKey });
+    } else if (result.status === "skipped") {
+      skippedStorage.push({ target: request.target, bucket: request.bucket, objectKey: request.objectKey });
+      warnings.push({ objectKey: request.objectKey, error: "Object remains referenced." });
+    } else {
+      queued.push({ target: request.target, bucket: request.bucket, objectKey: request.objectKey });
+      warnings.push({ objectKey: request.objectKey, error: result.error });
     }
   }
-  printJson({ applied: data, cleanedStorage, warnings });
+  printJson({ applied: data, cleanedStorage, queued, skippedStorage, warnings });
   if (warnings.length > 0) process.exitCode = 1;
 }
 
@@ -893,26 +982,60 @@ function collectSupabaseBKeysFromAssets(assets) {
 
 const collectB2KeysFromAssets = collectSupabaseBKeysFromAssets;
 
-async function cleanupSupabaseBKeys(keys) {
-  const uniqueKeys = [...new Set(keys.filter((key) => typeof key === "string" && key.length > 0))];
-  if (uniqueKeys.length === 0) return { cleanedStorage: [], warnings: [] };
-  const supabaseB = createSupabaseBClient();
+function releaseCleanupRequests(keys, reason) {
   const bucket = process.env.SUPABASE_B_BUCKET?.trim() || "neverlabs-releases";
-  const cleanedStorage = [];
-  const warnings = [];
-  for (let index = 0; index < uniqueKeys.length; index += 100) {
-    const batch = uniqueKeys.slice(index, index + 100);
-    const { error } = await supabaseB.storage.from(bucket).remove(batch);
-    if (error) {
-      for (const key of batch) warnings.push({ objectKey: key, error: "storage cleanup failed" });
-    } else {
-      cleanedStorage.push(...batch);
-    }
-  }
-  return { cleanedStorage, warnings };
+  return [...new Set(keys.filter((key) => typeof key === "string" && key.length > 0))]
+    .map((objectKey) => ({ target: "release", bucket, objectKey, reason }));
 }
 
-const cleanupB2Keys = cleanupSupabaseBKeys;
+async function enqueueCliCleanupRequests(supabase, requests) {
+  const newlyQueued = [];
+  try {
+    for (const request of requests) {
+      const result = await enqueueCleanup(supabase, request);
+      if (!result.alreadyQueued) newlyQueued.push(request);
+    }
+  } catch (error) {
+    await cancelCliCleanupRequests(supabase, newlyQueued);
+    throw error;
+  }
+  return newlyQueued;
+}
+
+async function cancelCliCleanupRequests(supabase, requests) {
+  for (const request of requests) {
+    try {
+      await skipCleanup(supabase, request);
+    } catch {
+      console.error("Could not cancel pending storage cleanup; the object was not removed.");
+    }
+  }
+}
+
+async function runCliCleanupRequests(supabase, requests) {
+  const cleanedStorage = [];
+  const queued = [];
+  const skippedStorage = [];
+  const warnings = [];
+  for (const request of requests) {
+    let result;
+    try {
+      result = await tryCleanupNow(supabase, request, { env: process.env });
+    } catch {
+      result = { status: "pending", error: "Storage cleanup deferred." };
+    }
+    if (result.status === "resolved") {
+      cleanedStorage.push({ target: request.target, bucket: request.bucket, objectKey: request.objectKey });
+    } else if (result.status === "skipped") {
+      skippedStorage.push({ target: request.target, bucket: request.bucket, objectKey: request.objectKey });
+      warnings.push({ objectKey: request.objectKey, error: "Object remains referenced." });
+    } else {
+      queued.push({ target: request.target, bucket: request.bucket, objectKey: request.objectKey });
+      warnings.push({ objectKey: request.objectKey, error: result.error });
+    }
+  }
+  return { cleanedStorage, queued, skippedStorage, warnings };
+}
 
 async function main() {
   if (process.argv.slice(2).some((argument) => argument === "-h" || argument === "--help")) {
@@ -1154,12 +1277,17 @@ async function main() {
       if (changelogError) throw changelogError;
       const keys = [...new Set((changelogs ?? []).flatMap((changelog) =>
         collectB2KeysFromAssets(changelog.assets)))];
+      const cleanupRequests = releaseCleanupRequests(keys, "project_delete");
+      const newlyQueued = await enqueueCliCleanupRequests(supabase, cleanupRequests);
       const { data, error } = await supabase.rpc("apply_projects_commit", {
         p_changes: [{ table: "projects", operation: "delete", id }],
       });
-      if (error) throw error;
-      const cleanup = await cleanupB2Keys(keys);
-      printJson({ applied: data, deleted: id, cleanedStorage: cleanup.cleanedStorage, warnings: cleanup.warnings });
+      if (error) {
+        await cancelCliCleanupRequests(supabase, newlyQueued);
+        throw error;
+      }
+      const cleanup = await runCliCleanupRequests(supabase, cleanupRequests);
+      printJson({ applied: data, deleted: id, ...cleanup });
       if (cleanup.warnings.length > 0) process.exitCode = 1;
       return;
     }
@@ -1170,23 +1298,50 @@ async function main() {
       if (!post) throw new Error("blog record not found; no row was deleted.");
 
       const coverKey = supabaseMediaObjectKey(post.cover_image);
+      const cleanupRequest = coverKey
+        ? { target: "media", bucket: "project-media", objectKey: coverKey, reason: "blog_delete" }
+        : null;
+      if (cleanupRequest) await enqueueCleanup(supabase, cleanupRequest);
       const { data, error } = await supabase
         .from(table)
         .delete()
         .eq("id", id)
         .select("id")
         .maybeSingle();
-      if (error) throw error;
-      if (!data) throw new Error(`${resource} record not found; no row was deleted.`);
+      if (error || !data) {
+        if (cleanupRequest) {
+          try {
+            await skipCleanup(supabase, cleanupRequest);
+          } catch {
+            console.error("Could not cancel pending cover cleanup; the object was not removed.");
+          }
+        }
+        if (error) throw error;
+        throw new Error(`${resource} record not found; no row was deleted.`);
+      }
 
       const cleanedStorage = [];
+      const queued = [];
+      const skippedStorage = [];
       const warnings = [];
-      if (coverKey) {
-        const { error: cleanupError } = await supabase.storage.from("project-media").remove([coverKey]);
-        if (cleanupError) warnings.push({ objectKey: coverKey, error: "storage cleanup failed" });
-        else cleanedStorage.push(coverKey);
+      if (cleanupRequest) {
+        let result;
+        try {
+          result = await tryCleanupNow(supabase, cleanupRequest, { env: process.env });
+        } catch {
+          result = { status: "pending", error: "Storage cleanup deferred." };
+        }
+        if (result.status === "resolved") {
+          cleanedStorage.push({ target: "media", bucket: cleanupRequest.bucket, objectKey: coverKey });
+        } else if (result.status === "skipped") {
+          skippedStorage.push({ target: "media", bucket: cleanupRequest.bucket, objectKey: coverKey });
+          warnings.push({ objectKey: coverKey, error: "Object remains referenced." });
+        } else {
+          queued.push({ target: "media", bucket: cleanupRequest.bucket, objectKey: coverKey });
+          warnings.push({ objectKey: coverKey, error: result.error });
+        }
       }
-      printJson({ deleted: data.id, cleanedStorage, warnings });
+      printJson({ deleted: data.id, cleanedStorage, queued, skippedStorage, warnings });
       if (warnings.length > 0) process.exitCode = 1;
       return;
     }

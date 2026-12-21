@@ -6,9 +6,14 @@ import {
 } from "node:crypto";
 import { isIP } from "node:net";
 import { basename, dirname, extname } from "node:path";
-import { deleteObject as deleteSupabaseBObject } from "./supabase-b-client.js";
 import { attachContributorAssignments } from "./contributor-data.js";
 import { trackDatabaseActivity } from "./database-activity.js";
+import {
+  enqueueCleanup,
+  skipCleanup,
+  tryCleanupNow,
+  type CleanupRequest,
+} from "./storage-cleanup.js";
 import {
   createServiceRoleClient,
   logSafeError,
@@ -422,6 +427,7 @@ function collectStorageReferences(
   matches: Set<string>,
 ): void {
   if (typeof value === "string") {
+    if (candidates.has(value)) matches.add(value);
     const directPath = storageObjectPathFromUrl(value);
     if (directPath && candidates.has(directPath)) matches.add(directPath);
     const urls = value.match(/https?:\/\/[^\s<>"'`)\]]+/g) ?? [];
@@ -440,6 +446,94 @@ function collectStorageReferences(
       collectStorageReferences(item, candidates, matches),
     );
   }
+}
+
+interface StorageCleanupSummary {
+  cleanedStorage: Array<{ target: string; bucket: string; objectKey: string }>;
+  queued: Array<{ target: string; bucket: string; objectKey: string }>;
+  skippedStorage: Array<{ target: string; bucket: string; objectKey: string }>;
+  warnings: Array<{ target: string; objectKey: string; error: string }>;
+}
+
+async function enqueueCleanupRequests(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  requests: CleanupRequest[],
+): Promise<CleanupRequest[]> {
+  const newlyQueued: CleanupRequest[] = [];
+  try {
+    for (const request of requests) {
+      const result = await enqueueCleanup(supabase, request);
+      if (!result.alreadyQueued) newlyQueued.push(request);
+    }
+  } catch (error) {
+    for (const request of newlyQueued) {
+      try {
+        await skipCleanup(supabase, request, "Cleanup enqueue failed; storage retained.");
+      } catch (cleanupError) {
+        logSafeError("Storage cleanup queue could not be cancelled:", cleanupError);
+      }
+    }
+    throw error;
+  }
+  return newlyQueued;
+}
+
+async function skipNewCleanupRequests(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  requests: CleanupRequest[],
+): Promise<void> {
+  for (const request of requests) {
+    try {
+      await skipCleanup(supabase, request);
+    } catch (error) {
+      logSafeError("Storage cleanup queue could not be cancelled:", error);
+    }
+  }
+}
+
+async function runCleanupRequests(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  requests: CleanupRequest[],
+  env: Environment,
+): Promise<StorageCleanupSummary> {
+  const summary: StorageCleanupSummary = {
+    cleanedStorage: [],
+    queued: [],
+    skippedStorage: [],
+    warnings: [],
+  };
+  for (const request of requests) {
+    const item = {
+      target: request.target,
+      bucket: request.bucket,
+      objectKey: request.objectKey,
+    };
+    let result;
+    try {
+      result = await tryCleanupNow(supabase, request, { env });
+    } catch (error) {
+      logSafeError("Storage cleanup deferred:", error);
+      result = { status: "pending" as const, error: "Storage cleanup deferred." };
+    }
+    if (result.status === "resolved") {
+      summary.cleanedStorage.push(item);
+    } else if (result.status === "skipped") {
+      summary.skippedStorage.push(item);
+      summary.warnings.push({
+        target: request.target,
+        objectKey: request.objectKey,
+        error: "Object remains referenced or is no longer pending.",
+      });
+    } else {
+      summary.queued.push(item);
+      summary.warnings.push({
+        target: request.target,
+        objectKey: request.objectKey,
+        error: result.error,
+      });
+    }
+  }
+  return summary;
 }
 
 async function getAllRows(
@@ -1133,13 +1227,16 @@ export async function handleAdminRequest(
         respond(response, 400, { error: "Invalid media cleanup request." });
         return;
       }
-      for (let offset = 0; offset < paths.length; offset += 100) {
-        const { error } = await supabase.storage
-          .from(storageBucket)
-          .remove(paths.slice(offset, offset + 100));
-        if (error) throw error;
-      }
-      respond(response, 200, { removed: paths.length });
+      const cleanupPaths = paths as string[];
+      const cleanupRequests = cleanupPaths.map((objectKey): CleanupRequest => ({
+        target: "media",
+        bucket: storageBucket,
+        objectKey,
+        reason: "asset_remove",
+      }));
+      await enqueueCleanupRequests(supabase, cleanupRequests);
+      const summary = await runCleanupRequests(supabase, cleanupRequests, env);
+      respond(response, 200, { removed: summary.cleanedStorage.length, ...summary });
       return;
     }
 
@@ -1203,39 +1300,48 @@ export async function handleAdminRequest(
         return;
       }
 
-      for (let offset = 0; offset < paths.length; offset += 100) {
-        const { error } = await supabase.storage
-          .from(storageBucket)
-          .remove(paths.slice(offset, offset + 100));
-        if (error) throw error;
-      }
-      respond(response, 200, { removed: paths.length });
+      const cleanupPaths = paths as string[];
+      const cleanupRequests = cleanupPaths.map((objectKey): CleanupRequest => ({
+        target: "media",
+        bucket: storageBucket,
+        objectKey,
+        reason: "asset_remove",
+      }));
+      await enqueueCleanupRequests(supabase, cleanupRequests);
+      const summary = await runCleanupRequests(supabase, cleanupRequests, env);
+      respond(response, 200, { removed: summary.cleanedStorage.length, ...summary });
       return;
     }
 
     if (method === "POST" && action === "/commit") {
       const body = await readJsonBody(request);
       if (!body || typeof body !== "object" || Array.isArray(body) ||
-        !hasOnlyKeys(body as Record<string, unknown>, ["changes"])) {
+        !hasOnlyKeys(body as Record<string, unknown>, ["changes", "mediaPathsToDelete"])) {
         respond(response, 400, { error: "Invalid commit request." });
         return;
       }
-      const changes =
-        (body as Record<string, unknown>).changes;
+      const requestBody = body as Record<string, unknown>;
+      const changes = requestBody.changes;
+      const mediaPathsToDelete = requestBody.mediaPathsToDelete ?? [];
       if (
         !Array.isArray(changes) ||
         changes.length === 0 ||
         changes.length > 500 ||
-        !changes.every(isAllowedCommitChange)
+        !changes.every(isAllowedCommitChange) ||
+        !Array.isArray(mediaPathsToDelete) ||
+        mediaPathsToDelete.length > 1000 ||
+        !mediaPathsToDelete.every(validateMediaObjectPath)
       ) {
         respond(response, 400, {
-          error: "Commit must contain between 1 and 500 valid row changes.",
+          error: "Commit must contain between 1 and 500 valid row changes and valid media cleanup paths.",
         });
         return;
       }
 
       const oldSupabaseBKeys = new Set<string>();
       const retainedSupabaseBKeys = new Set<string>();
+      const keyReasons = new Map<string, CleanupRequest["reason"]>();
+      const changelogOperationById = new Map<string, string>();
       const changelogIds = changes
         .filter((change) =>
           change && typeof change === "object" &&
@@ -1243,11 +1349,13 @@ export async function handleAdminRequest(
         .map((change) => {
           const value = change as Record<string, unknown>;
           const record = value.record;
-          return (typeof value.id === "string"
+          const id = typeof value.id === "string"
             ? value.id
             : record && typeof record === "object"
               ? (record as Record<string, unknown>).id as string | undefined
-              : undefined);
+              : undefined;
+          if (id) changelogOperationById.set(id, String(value.operation));
+          return id;
         })
         .filter((id): id is string => Boolean(id));
       if (changelogIds.length > 0) {
@@ -1257,9 +1365,18 @@ export async function handleAdminRequest(
           .in("id", changelogIds);
         if (readError) throw readError;
         for (const changelog of oldChangelogs ?? []) {
-          for (const key of supabaseBKeysFromAssets(changelog.assets)) oldSupabaseBKeys.add(key);
+          for (const key of supabaseBKeysFromAssets(changelog.assets)) {
+            oldSupabaseBKeys.add(key);
+            keyReasons.set(
+              key,
+              changelogOperationById.get(changelog.id) === "delete"
+                ? "changelog_delete"
+                : "asset_remove",
+            );
+          }
         }
       }
+      const projectDeleteKeys = new Set<string>();
       const deletedProjectIds = changes
         .filter((change) =>
           change && typeof change === "object" &&
@@ -1274,7 +1391,10 @@ export async function handleAdminRequest(
           .in("project_id", deletedProjectIds);
         if (readError) throw readError;
         for (const changelog of projectChangelogs ?? []) {
-          for (const key of supabaseBKeysFromAssets(changelog.assets)) oldSupabaseBKeys.add(key);
+          for (const key of supabaseBKeysFromAssets(changelog.assets)) {
+            oldSupabaseBKeys.add(key);
+            projectDeleteKeys.add(key);
+          }
         }
       }
       for (const change of changes) {
@@ -1291,22 +1411,38 @@ export async function handleAdminRequest(
         }
       }
 
+      const removedSupabaseBKeys = [...oldSupabaseBKeys].filter((key) => !retainedSupabaseBKeys.has(key));
+      const cleanupRequests: CleanupRequest[] = [
+        ...removedSupabaseBKeys.map((objectKey): CleanupRequest => ({
+          target: "release",
+          bucket: env.SUPABASE_B_BUCKET?.trim() || "neverlabs-releases",
+          objectKey,
+          reason: projectDeleteKeys.has(objectKey)
+            ? "project_delete"
+            : keyReasons.get(objectKey) ?? "asset_remove",
+        })),
+        ...(mediaPathsToDelete as string[]).map((objectKey): CleanupRequest => ({
+          target: "media",
+          bucket: storageBucket,
+          objectKey,
+          reason: "asset_remove",
+        })),
+      ];
+      const newlyQueued = await enqueueCleanupRequests(supabase, cleanupRequests);
       const { data, error } = await supabase.rpc("apply_projects_commit", {
         p_changes: changes,
       });
       if (error) {
+        await skipNewCleanupRequests(supabase, newlyQueued);
         respond(response, 422, { error: "The commit data was rejected." });
         return;
       }
-      const removedSupabaseBKeys = [...oldSupabaseBKeys].filter((key) => !retainedSupabaseBKeys.has(key));
-      for (const key of removedSupabaseBKeys) {
-        try {
-          await deleteSupabaseBObject(key, env);
-        } catch (cleanupError) {
-          logSafeError("Supabase B release cleanup failed:", cleanupError);
-        }
-      }
-      respond(response, 200, data);
+      const summary = await runCleanupRequests(supabase, cleanupRequests, env);
+      const result =
+        data && typeof data === "object" && !Array.isArray(data)
+          ? { ...(data as Record<string, unknown>), ...summary }
+          : { result: data, ...summary };
+      respond(response, 200, result);
       return;
     }
 
