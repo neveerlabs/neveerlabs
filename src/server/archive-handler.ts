@@ -201,7 +201,7 @@ export async function handleReleaseArchiveRequest(
       const { data: projects, error: projectError } = await supabase
         .from("projects")
         .select("id,name,primary_media,media")
-        .eq("visibility", "public")
+        .in("visibility", ["public", "private"])
         .limit(500);
       if (projectError) throw projectError;
       const project = (projects ?? []).find(

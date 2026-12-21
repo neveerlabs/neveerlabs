@@ -1294,7 +1294,7 @@ describe("public data and validation boundaries", () => {
     assert.equal(missingResponse.headers["cache-control"], "no-store");
   });
 
-  it("does not serve media belonging to private projects or accept traversal paths", async () => {
+  it("serves portfolio media for private projects but keeps release archives public-only", async () => {
     const client = fakeClient({
       projects: [
         {
@@ -1312,6 +1312,15 @@ describe("public data and validation boundaries", () => {
           media: [],
         },
       ],
+      project_changelogs: [{
+        project_id: "private-project-id",
+        version: "v1.0",
+        assets: [{
+          name: "private.zip",
+          url: "https://cdn.example/private.zip",
+          contentType: "application/zip",
+        }],
+      }],
     });
     const originalFetch = globalThis.fetch;
     const fetchedUrls = [];
@@ -1332,9 +1341,27 @@ describe("public data and validation boundaries", () => {
         env,
         () => client,
       );
-      assert.equal(response.statusCode, 404);
-      assert.equal(response.headers["cache-control"], "no-store");
-      assert.deepEqual(fetchedUrls, []);
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers["cache-control"], "public, max-age=300");
+      assert.deepEqual([...response.body], [1, 2, 3]);
+      assert.deepEqual(fetchedUrls, ["https://cdn.example/cover.png"]);
+
+      const privateGalleryResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/projects/private-project/archive/public/media/gallery.webp",
+          headers: { host: "localhost" },
+        }),
+        privateGalleryResponse,
+        env,
+        () => client,
+      );
+      assert.equal(privateGalleryResponse.statusCode, 200);
+      assert.deepEqual(fetchedUrls, [
+        "https://cdn.example/cover.png",
+        "https://cdn.example/gallery.webp",
+      ]);
 
       const publicMediaResponse = responseMock();
       await archive.handleReleaseArchiveRequest(
@@ -1349,7 +1376,30 @@ describe("public data and validation boundaries", () => {
       );
       assert.equal(publicMediaResponse.statusCode, 200);
       assert.equal(publicMediaResponse.headers["cache-control"], "public, max-age=300");
-      assert.deepEqual(fetchedUrls, ["https://cdn.example/public-cover.png"]);
+      assert.deepEqual(fetchedUrls, [
+        "https://cdn.example/cover.png",
+        "https://cdn.example/gallery.webp",
+        "https://cdn.example/public-cover.png",
+      ]);
+
+      const privateReleaseResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/projects/private-project/archive/public/release/v1.0/private.zip",
+          headers: { host: "localhost" },
+        }),
+        privateReleaseResponse,
+        env,
+        () => client,
+      );
+      assert.equal(privateReleaseResponse.statusCode, 404);
+      assert.equal(privateReleaseResponse.headers["cache-control"], "no-store");
+      assert.deepEqual(fetchedUrls, [
+        "https://cdn.example/cover.png",
+        "https://cdn.example/gallery.webp",
+        "https://cdn.example/public-cover.png",
+      ]);
 
       const traversalResponse = responseMock();
       let clientCreated = false;
