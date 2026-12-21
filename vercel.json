@@ -8,7 +8,6 @@
   ],
   "rewrites": [
     { "source": "/api/admin/:action*", "destination": "/api/admin-handler?adminAction=:action*" },
-    { "source": "/release/:path*", "destination": "https://neverlabs-releases.userlinuxorg.workers.dev/release/:path*" },
     { "source": "/projects/:project/archive/public/media/:file", "destination": "/api/project-archive?type=media&project=:project&file=:file" },
     { "source": "/projects/:project/archive/public/release/:version/:file", "destination": "/api/project-archive?type=release&project=:project&version=:version&file=:file" },
     { "source": "/:lang/projects/:project/archive/public/release/:version/:file", "destination": "/api/project-archive?type=release&project=:project&version=:version&file=:file" },

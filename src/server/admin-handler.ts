@@ -6,7 +6,6 @@ import {
 } from "node:crypto";
 import { isIP } from "node:net";
 import { basename, dirname, extname } from "node:path";
-import { deleteObject } from "./b2-client.js";
 import { deleteObject as deleteSupabaseBObject } from "./supabase-b-client.js";
 import { attachContributorAssignments } from "./contributor-data.js";
 import { trackDatabaseActivity } from "./database-activity.js";
@@ -646,11 +645,7 @@ function isReleaseAssets(value: unknown): boolean {
 function releaseAssetObjectKey(asset: unknown): string | null {
   if (!asset || typeof asset !== "object" || Array.isArray(asset)) return null;
   const record = asset as Record<string, unknown>;
-  if (
-    record.provider !== "b2" &&
-    record.provider !== "supabase-b" &&
-    record.provider !== undefined
-  ) return null;
+  if (record.provider !== "supabase-b" && record.provider !== undefined) return null;
   if (typeof record.objectKey === "string" && record.objectKey.length > 0) {
     return record.objectKey;
   }
@@ -663,21 +658,6 @@ function releaseAssetObjectKey(asset: unknown): string | null {
   } catch {
     return null;
   }
-}
-
-function b2KeysFromAssets(assets: unknown): Set<string> {
-  const keys = new Set<string>();
-  if (!Array.isArray(assets)) return keys;
-  for (const asset of assets) {
-    if (
-      asset && typeof asset === "object" &&
-      (asset as Record<string, unknown>).provider !== "b2" &&
-      (asset as Record<string, unknown>).provider !== undefined
-    ) continue;
-    const key = releaseAssetObjectKey(asset);
-    if (key) keys.add(key);
-  }
-  return keys;
 }
 
 function supabaseBKeysFromAssets(assets: unknown): Set<string> {
@@ -1254,8 +1234,6 @@ export async function handleAdminRequest(
         return;
       }
 
-      const oldB2Keys = new Set<string>();
-      const retainedB2Keys = new Set<string>();
       const oldSupabaseBKeys = new Set<string>();
       const retainedSupabaseBKeys = new Set<string>();
       const changelogIds = changes
@@ -1279,7 +1257,6 @@ export async function handleAdminRequest(
           .in("id", changelogIds);
         if (readError) throw readError;
         for (const changelog of oldChangelogs ?? []) {
-          for (const key of b2KeysFromAssets(changelog.assets)) oldB2Keys.add(key);
           for (const key of supabaseBKeysFromAssets(changelog.assets)) oldSupabaseBKeys.add(key);
         }
       }
@@ -1297,7 +1274,6 @@ export async function handleAdminRequest(
           .in("project_id", deletedProjectIds);
         if (readError) throw readError;
         for (const changelog of projectChangelogs ?? []) {
-          for (const key of b2KeysFromAssets(changelog.assets)) oldB2Keys.add(key);
           for (const key of supabaseBKeysFromAssets(changelog.assets)) oldSupabaseBKeys.add(key);
         }
       }
@@ -1309,9 +1285,6 @@ export async function handleAdminRequest(
           (change as Record<string, unknown>).operation !== "delete" &&
           record && typeof record === "object"
         ) {
-          for (const key of b2KeysFromAssets((record as Record<string, unknown>).assets)) {
-            retainedB2Keys.add(key);
-          }
           for (const key of supabaseBKeysFromAssets((record as Record<string, unknown>).assets)) {
             retainedSupabaseBKeys.add(key);
           }
@@ -1324,14 +1297,6 @@ export async function handleAdminRequest(
       if (error) {
         respond(response, 422, { error: "The commit data was rejected." });
         return;
-      }
-      const removedB2Keys = [...oldB2Keys].filter((key) => !retainedB2Keys.has(key));
-      for (const key of removedB2Keys) {
-        try {
-          await deleteObject(key, env);
-        } catch (cleanupError) {
-          logSafeError("B2 release cleanup failed:", cleanupError);
-        }
       }
       const removedSupabaseBKeys = [...oldSupabaseBKeys].filter((key) => !retainedSupabaseBKeys.has(key));
       for (const key of removedSupabaseBKeys) {
