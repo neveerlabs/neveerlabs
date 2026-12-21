@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { ArrowUpRight, Check, Copy, Mail } from "lucide-react";
 import "./PrivacyPage.css";
 import "./HelpCenterPage.css";
@@ -216,6 +216,13 @@ export function TermsPage({ language, onNavigate }: TermsPageProps) {
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">(
     "idle",
   );
+  const tocRef = useRef<HTMLOListElement>(null);
+
+  useEffect(() => {
+    const activeLink = [...(tocRef.current?.querySelectorAll<HTMLAnchorElement>("a") ?? [])]
+      .find((link) => link.getAttribute("href") === `#${activeSection}`);
+    activeLink?.scrollIntoView({ inline: "center", block: "nearest" });
+  }, [activeSection]);
 
   useEffect(() => {
     setActiveSection(copy.sections[0].id);
@@ -293,7 +300,7 @@ export function TermsPage({ language, onNavigate }: TermsPageProps) {
         <aside className="privacy-sidebar">
           <nav className="privacy-toc" aria-label={copy.contents}>
             <h2>{copy.contents}</h2>
-            <ol>
+            <ol ref={tocRef} tabIndex={0}>
               {copy.sections.map((section, index) => (
                 <li key={section.id}>
                   <a

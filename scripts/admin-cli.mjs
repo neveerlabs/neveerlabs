@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 
 import { createClient } from "@supabase/supabase-js";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { extname, basename } from "node:path";
 
 const samplePosts = [
   {
@@ -105,7 +108,7 @@ Finally, verify the behavior that matters: routes return the expected status, da
 ];
 
 const usage = `Usage:
-  npm run admin:cli -- <projects|blog> <list|get|create|update|delete>
+  npm run admin:cli -- <projects|changelogs|contributors|blog|storage|status|commit> ...
   npm run admin:cli -- blog seed-samples
 
 Examples:
@@ -119,13 +122,21 @@ Examples:
   npm run admin:cli -- blog update --id <uuid> --published-at "2026-12-10 09:30"
   npm run admin:cli -- blog update --id <uuid> --published-at clear
   npm run admin:cli -- blog delete --id <uuid> --yes
+  npm run admin:cli -- changelogs list
+  npm run admin:cli -- contributors list
+  npm run admin:cli -- storage list --target media --prefix admin
+  npm run admin:cli -- storage upload --target release --file ./file.zip --dry-run
+  npm run admin:cli -- commit --file ./changes.json --dry-run
+  npm run admin:cli -- status
 
 Deletes require an interactive confirmation, or --yes in non-interactive use.
 Blog list/get output includes published_at as an ISO timestamp or null. Use an ISO timestamp or a local YYYY-MM-DD HH:mm value; clear/empty uses the current time when the post is published.
 Seed inserts missing sample slugs and updates only cover_image on existing sample slugs.`;
 
 function parseArguments(values) {
-  const [resource, action, ...rest] = values;
+  const [resource, second, ...remaining] = values;
+  const action = second && !second.startsWith("--") ? second : undefined;
+  const rest = action === undefined ? (second === undefined ? [] : [second, ...remaining]) : remaining;
   const options = {};
 
   for (let index = 0; index < rest.length; index += 1) {
@@ -281,6 +292,139 @@ function createSupabaseClient() {
   });
 }
 
+function createSupabaseBClient() {
+  const rawUrl = process.env.SUPABASE_B_URL?.trim();
+  const key = process.env.SUPABASE_B_SERVICE_ROLE_KEY?.trim();
+  if (!rawUrl || !key) throw new Error("Set SUPABASE_B_URL and SUPABASE_B_SERVICE_ROLE_KEY.");
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error("SUPABASE_B_URL must be a valid URL.");
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+    throw new Error("SUPABASE_B_URL must be a valid HTTPS URL.");
+  }
+  return createClient(url.origin, key, { auth: { autoRefreshToken: false, persistSession: false } });
+}
+
+function safeName(filename) {
+  const base = basename(filename).trim();
+  const safe = base.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!safe || safe.includes("..") || safe.length > 200) throw new Error("Invalid filename.");
+  return safe;
+}
+
+function defaultKey(target, filename) {
+  const year = new Date().getUTCFullYear();
+  const safe = safeName(filename);
+  return `${target === "release" ? "release" : "admin"}/${year}/${randomUUID()}-${safe}`;
+}
+
+function contentTypeFromName(filename) {
+  const extension = extname(filename).toLowerCase();
+  const types = {
+    ".zip": "application/zip",
+    ".gz": "application/gzip",
+    ".tar": "application/x-tar",
+    ".json": "application/json",
+    ".exe": "application/x-msdownload",
+    ".deb": "application/vnd.debian.binary-package",
+  };
+  return types[extension] ?? "application/octet-stream";
+}
+
+async function listStorageRecursive(supabase, bucket, prefix = "") {
+  const objects = [];
+  async function visit(folder) {
+    let offset = 0;
+    while (true) {
+      const { data, error } = await supabase.storage.from(bucket).list(folder, {
+        limit: 1000,
+        offset,
+        sortBy: { column: "name", order: "asc" },
+      });
+      if (error) throw error;
+      if (!data?.length) break;
+      for (const entry of data) {
+        const objectPath = folder ? `${folder}/${entry.name}` : entry.name;
+        if (entry.id === null && entry.metadata === null) await visit(objectPath);
+        else if (entry.id !== null) objects.push({
+          path: objectPath,
+          size: entry.metadata?.size ?? 0,
+          updated_at: entry.updated_at ?? null,
+        });
+      }
+      if (data.length < 1000) break;
+      offset += 1000;
+    }
+  }
+  await visit(prefix);
+  return objects;
+}
+
+function publicUrlForSupabase(url, bucket, objectKey) {
+  const encoded = objectKey.split("/").map(encodeURIComponent).join("/");
+  return `${url.replace(/\/+$/, "")}/storage/v1/object/public/${encodeURIComponent(bucket)}/${encoded}`;
+}
+
+function supabaseMediaObjectKey(coverImage) {
+  const rawSupabaseUrl = process.env.SUPABASE_URL?.trim();
+  if (typeof coverImage !== "string" || !rawSupabaseUrl) return null;
+
+  try {
+    const url = new URL(coverImage);
+    const supabaseUrl = new URL(rawSupabaseUrl);
+    const prefix = "/storage/v1/object/public/project-media/";
+    if (
+      url.origin !== supabaseUrl.origin ||
+      url.username ||
+      url.password ||
+      !url.pathname.startsWith(prefix)
+    ) {
+      return null;
+    }
+
+    const encodedKey = url.pathname.slice(prefix.length);
+    return encodedKey ? decodeURIComponent(encodedKey) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveContributorReferences(supabase, contributors) {
+  if (!Array.isArray(contributors)) return contributors;
+  const ids = [];
+  for (const item of contributors) {
+    if (typeof item === "string") {
+      ids.push(item);
+      continue;
+    }
+    if (!item || typeof item !== "object" || typeof item.name !== "string" || !item.name.trim()) {
+      throw new Error("Contributor objects require name and optional url.");
+    }
+    const name = item.name.trim();
+    const url = item.url ?? null;
+    let query = supabase.from("contributors").select("id").ilike("name", name).limit(1);
+    if (url === null) query = query.is("url", null);
+    else query = query.eq("url", url);
+    const { data: existing, error: lookupError } = await query.maybeSingle();
+    if (lookupError) throw lookupError;
+    if (existing) {
+      ids.push(existing.id);
+      continue;
+    }
+    const { data: inserted, error } = await supabase
+      .from("contributors")
+      .insert({ name, url })
+      .select("id")
+      .single();
+    if (error) throw error;
+    ids.push(inserted.id);
+  }
+  return ids;
+}
+
 async function confirmDelete(resource, id, options) {
   if (options.yes === true) return true;
   if (!stdin.isTTY || !stdout.isTTY) {
@@ -348,6 +492,428 @@ async function seedBlogSamples(supabase) {
   printJson({ inserted, updated, unchanged, skipped });
 }
 
+async function handleStatus() {
+  const supabaseA = createSupabaseClient();
+  const supabaseB = createSupabaseBClient();
+  const bBucket = process.env.SUPABASE_B_BUCKET?.trim() || "neverlabs-releases";
+  const components = {};
+  for (const [name, table] of [
+    ["projects", "projects"],
+    ["changelogs", "project_changelogs"],
+    ["blog", "blog_posts"],
+    ["contributors", "contributors"],
+  ]) {
+    const { count, error } = await supabaseA.from(table).select("id", { count: "exact", head: true });
+    components[name] = error ? { ok: false, error: "database query failed" } : { ok: true, count: count ?? 0 };
+  }
+  const media = await supabaseA.storage.from("project-media").list("", { limit: 1 });
+  components.mediaBucket = media.error ? { ok: false, error: "bucket check failed" } : { ok: true };
+  const release = await supabaseB.storage.from(bBucket).list("", { limit: 1 });
+  components.releaseBucket = release.error ? { ok: false, error: "bucket check failed" } : { ok: true };
+  const ok = Object.values(components).every((component) => component.ok);
+  printJson({ ok, components });
+  if (!ok) process.exitCode = 1;
+}
+
+async function handleStorage(resource, action, options) {
+  const target = options.target;
+  if (target !== "media" && target !== "release") throw new Error("--target media|release is required.");
+  const supabase = target === "media" ? createSupabaseClient() : createSupabaseBClient();
+  const bucket = target === "media" ? "project-media" : (process.env.SUPABASE_B_BUCKET?.trim() || "neverlabs-releases");
+  if (action === "list") {
+    const objects = await listStorageRecursive(supabase, bucket, typeof options.prefix === "string" ? options.prefix.replace(/^\/+|\/+$/g, "") : "");
+    const limit = options.limit === undefined ? 1000 : Number(options.limit);
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("--limit must be a positive integer.");
+    printJson(objects.slice(0, limit));
+    return;
+  }
+  if (action === "upload") {
+    if (typeof options.file !== "string") throw new Error("--file is required.");
+    const file = options.file;
+    const info = await stat(file);
+    const contentType = typeof options["content-type"] === "string"
+      ? options["content-type"]
+      : contentTypeFromName(typeof options.name === "string" ? options.name : basename(file));
+    const name = typeof options.name === "string" ? safeName(options.name) : safeName(basename(file));
+    const objectKey = typeof options.key === "string" ? options.key.replace(/^\/+/, "") : defaultKey(target, name);
+    if (options["dry-run"] === true) {
+      printJson({ dryRun: true, target, bucket, path: objectKey, name, size: info.size, contentType });
+      return;
+    }
+    const bytes = await readFile(file);
+    const { error } = await supabase.storage.from(bucket).upload(objectKey, bytes, {
+      contentType,
+      upsert: options.overwrite === true,
+    });
+    if (error) throw error;
+    const url = publicUrlForSupabase(
+      target === "media" ? process.env.SUPABASE_URL : process.env.SUPABASE_B_URL,
+      bucket,
+      objectKey,
+    );
+    printJson(target === "media"
+      ? { target, bucket, path: objectKey, url, size: info.size, contentType }
+      : { target, bucket, objectKey, url, name, size: info.size, contentType, provider: "supabase-b" });
+    return;
+  }
+  if (action === "delete") {
+    if (options["dry-run"] !== true && options.yes !== true) throw new Error("Delete requires --yes.");
+    let objectKey = typeof options.path === "string" ? options.path.replace(/^\/+/, "") : null;
+    if (!objectKey && typeof options.url === "string") {
+      const marker = `/storage/v1/object/public/${encodeURIComponent(bucket)}/`;
+      const index = options.url.indexOf(marker);
+      const alternate = `/storage/v1/object/public/${bucket}/`;
+      const altIndex = options.url.indexOf(alternate);
+      const start = index >= 0 ? index + marker.length : altIndex >= 0 ? altIndex + alternate.length : -1;
+      if (start >= 0) objectKey = decodeURIComponent(options.url.slice(start).split(/[?#]/, 1)[0]);
+    }
+    if (!objectKey) throw new Error("Provide --path or --url.");
+    if (target === "media" && options.force !== true) {
+      throw new Error("Media delete reference checking requires --force or is not implemented; use --force explicitly.");
+    }
+    if (options["dry-run"] === true) {
+      printJson({ dryRun: true, target, bucket, path: objectKey });
+      return;
+    }
+    const { error } = await supabase.storage.from(bucket).remove([objectKey]);
+    if (error) throw error;
+    printJson({ deleted: true, target, bucket, path: objectKey });
+    return;
+  }
+  throw new Error(`Unknown storage action "${action}".`);
+}
+
+async function handleChangelogs(action, options) {
+  const supabase = createSupabaseClient();
+  const aliases = new Set(["changelogs", "releases", "project_changelogs", "release"]);
+  if (action === "list") {
+    const limit = options.limit === undefined ? 100 : Number(options.limit);
+    const { data, error } = await supabase.from("project_changelogs").select("*").order("released_at", { ascending: false }).limit(limit);
+    if (error) throw error;
+    printJson(data ?? []);
+    return;
+  }
+  if (action === "get") {
+    if (!options.id) throw new Error("--id is required.");
+    const { data, error } = await supabase.from("project_changelogs").select("*").eq("id", options.id).maybeSingle();
+    if (error) throw error;
+    if (!data) throw new Error("Changelog record not found.");
+    printJson(data);
+    return;
+  }
+  if (action === "create" || action === "update") {
+    const values = await getData(options);
+    let oldAssetKeys = [];
+    if (action === "update") {
+      if (!options.id) throw new Error("--id is required.");
+      const { data: current, error } = await supabase.from("project_changelogs").select("*").eq("id", options.id).maybeSingle();
+      if (error) throw error;
+      if (!current) throw new Error("Changelog record not found.");
+      oldAssetKeys = collectB2KeysFromAssets(current.assets);
+      Object.assign(current, values);
+      values.id = options.id;
+      values.project_id = current.project_id;
+      values.title = current.title;
+      values.version = current.version;
+      values.release = current.release;
+      values.description = current.description;
+      values.media = current.media;
+      values.assets = current.assets;
+      values.contributors = current.contributors ?? [];
+      values.released_at = current.released_at;
+    } else {
+      if (!options["project-id"] && !values.project_id) throw new Error("--project-id or project_id is required.");
+      if (options["project-id"]) values.project_id = options["project-id"];
+    }
+    if (values.contributors !== undefined) {
+      values.contributors = await resolveContributorReferences(supabase, values.contributors);
+    }
+    if (options["dry-run"] === true) {
+      printJson({ dryRun: true, change: { table: "project_changelogs", operation: action === "create" ? "insert" : "update", record: values } });
+      return;
+    }
+    const { data, error } = await supabase.rpc("apply_projects_commit", {
+      p_changes: [{ table: "project_changelogs", operation: action === "create" ? "insert" : "update", record: values }],
+    });
+    if (error) throw error;
+    if (action === "update") {
+      const newAssetKeys = new Set(collectB2KeysFromAssets(values.assets));
+      const removedKeys = oldAssetKeys.filter((key) => !newAssetKeys.has(key));
+      const cleanup = await cleanupB2Keys(removedKeys);
+      printJson({ applied: data, cleanedStorage: cleanup.cleanedStorage, warnings: cleanup.warnings });
+      if (cleanup.warnings.length > 0) process.exitCode = 1;
+    } else {
+      printJson(data);
+    }
+    return;
+  }
+  if (action === "delete") {
+    if (!options.id) throw new Error("--id is required.");
+    if (options["dry-run"] !== true && options.yes !== true) throw new Error("Delete requires --yes.");
+    const { data: changelog, error: readError } = await supabase
+      .from("project_changelogs").select("assets").eq("id", options.id).maybeSingle();
+    if (readError) throw readError;
+    if (!changelog) throw new Error("Changelog record not found.");
+    const keys = collectB2KeysFromAssets(changelog.assets);
+    if (options["dry-run"] === true) {
+      printJson({ dryRun: true, change: { table: "project_changelogs", operation: "delete", id: options.id }, cleanupKeys: keys });
+      return;
+    }
+    const { data, error } = await supabase.rpc("apply_projects_commit", {
+      p_changes: [{ table: "project_changelogs", operation: "delete", id: options.id }],
+    });
+    if (error) throw error;
+    const cleanup = await cleanupB2Keys(keys);
+    printJson({ applied: data, cleanedStorage: cleanup.cleanedStorage, warnings: cleanup.warnings });
+    if (cleanup.warnings.length > 0) process.exitCode = 1;
+    return;
+  }
+  if (action === "add-asset") {
+    if (!options.id || !options.file) throw new Error("--id and --file are required.");
+    const { data: changelog, error: readError } = await supabase
+      .from("project_changelogs").select("*").eq("id", options.id).maybeSingle();
+    if (readError) throw readError;
+    if (!changelog) throw new Error("Changelog record not found.");
+    const file = options.file;
+    const info = await stat(file);
+    const name = typeof options.name === "string" ? safeName(options.name) : safeName(basename(file));
+    const contentType = typeof options["content-type"] === "string"
+      ? options["content-type"]
+      : contentTypeFromName(name);
+    const objectKey = defaultKey("release", name);
+    if (options["dry-run"] === true) {
+      printJson({ dryRun: true, changelogId: options.id, objectKey, name, size: info.size, contentType });
+      return;
+    }
+    const supabaseB = createSupabaseBClient();
+    const bBucket = process.env.SUPABASE_B_BUCKET?.trim() || "neverlabs-releases";
+    const { error: uploadError } = await supabaseB.storage.from(bBucket).upload(objectKey, await readFile(file), {
+      contentType,
+      upsert: false,
+    });
+    if (uploadError) throw uploadError;
+    const url = publicUrlForSupabase(process.env.SUPABASE_B_URL, bBucket, objectKey);
+    const assets = [...(changelog.assets ?? []), {
+      name, url, size: info.size, contentType, provider: "supabase-b", objectKey,
+    }];
+    const record = { ...changelog, assets };
+    const { data, error } = await supabase.rpc("apply_projects_commit", {
+      p_changes: [{ table: "project_changelogs", operation: "update", record }],
+    });
+    if (error) {
+      await supabaseB.storage.from(bBucket).remove([objectKey]);
+      throw error;
+    }
+    printJson({ applied: data, asset: { name, url, size: info.size, contentType, provider: "supabase-b", objectKey } });
+    return;
+  }
+  if (action === "remove-asset") {
+    if (!options.id) throw new Error("--id is required.");
+    if (options["dry-run"] !== true && options.yes !== true) throw new Error("Remove asset requires --yes.");
+    const { data: changelog, error: readError } = await supabase
+      .from("project_changelogs").select("*").eq("id", options.id).maybeSingle();
+    if (readError) throw readError;
+    if (!changelog) throw new Error("Changelog record not found.");
+    const assets = Array.isArray(changelog.assets) ? changelog.assets : [];
+    const removed = assets.filter((asset) =>
+      (typeof options["object-key"] === "string" && asset.objectKey === options["object-key"]) ||
+      (typeof options.url === "string" && asset.url === options.url) ||
+      (typeof options.name === "string" && asset.name === options.name),
+    );
+    if (removed.length === 0) throw new Error("No matching asset found.");
+    if (options["dry-run"] === true) {
+      printJson({ dryRun: true, changelogId: options.id, removed });
+      return;
+    }
+    const remaining = assets.filter((asset) => !removed.includes(asset));
+    const { data, error } = await supabase.rpc("apply_projects_commit", {
+      p_changes: [{ table: "project_changelogs", operation: "update", record: { ...changelog, assets: remaining } }],
+    });
+    if (error) throw error;
+    const keys = removed.map((asset) => asset.objectKey).filter(Boolean);
+    const cleanup = await cleanupB2Keys(keys);
+    printJson({ applied: data, cleanedStorage: cleanup.cleanedStorage, warnings: cleanup.warnings });
+    if (cleanup.warnings.length > 0) process.exitCode = 1;
+    return;
+  }
+  throw new Error(`Unknown changelog action "${action}".`);
+}
+
+async function handleContributors(action, options) {
+  const supabase = createSupabaseClient();
+  if (action === "list") {
+    const { data, error } = await supabase.from("contributors").select("*").order("name").limit(options.limit ? Number(options.limit) : 100);
+    if (error) throw error;
+    printJson(data ?? []);
+    return;
+  }
+  if (action === "get") {
+    if (!options.id) throw new Error("--id is required.");
+    const { data, error } = await supabase.from("contributors").select("*").eq("id", options.id).maybeSingle();
+    if (error) throw error;
+    if (!data) throw new Error("Contributor record not found.");
+    printJson(data);
+    return;
+  }
+  if (action === "create" || action === "update") {
+    const values = await getData(options);
+    if (action === "update") {
+      if (!options.id) throw new Error("--id is required.");
+      const { data: current, error } = await supabase
+        .from("contributors").select("*").eq("id", options.id).maybeSingle();
+      if (error) throw error;
+      if (!current) throw new Error("Contributor record not found.");
+      values.id = options.id;
+      values.name = values.name ?? current.name;
+      values.url = values.url === undefined ? current.url : values.url;
+    }
+    if (options["dry-run"] === true) {
+      printJson({ dryRun: true, change: { table: "contributors", operation: action === "create" ? "insert" : "update", record: values } });
+      return;
+    }
+    const { data, error } = await supabase.rpc("apply_projects_commit", {
+      p_changes: [{ table: "contributors", operation: action === "create" ? "insert" : "update", record: values }],
+    });
+    if (error) throw error;
+    printJson(data);
+    return;
+  }
+  if (action === "delete") {
+    if (!options.id) throw new Error("--id is required.");
+    if (options["dry-run"] !== true && options.yes !== true) throw new Error("Delete requires --yes.");
+    if (options["dry-run"] === true) {
+      printJson({ dryRun: true, change: { table: "contributors", operation: "delete", id: options.id } });
+      return;
+    }
+    const { data, error } = await supabase.rpc("apply_projects_commit", {
+      p_changes: [{ table: "contributors", operation: "delete", id: options.id }],
+    });
+    if (error) throw error;
+    printJson(data);
+    return;
+  }
+  throw new Error(`Unknown contributors action "${action}".`);
+}
+
+async function handleCommit(options) {
+  let changes;
+  if (options.data !== undefined) changes = JSON.parse(options.data);
+  else if (options.file !== undefined) {
+    const source = options.file === "-" ? await new Promise((resolve, reject) => {
+      let input = "";
+      stdin.setEncoding("utf8");
+      stdin.on("data", (chunk) => { input += chunk; });
+      stdin.on("end", () => resolve(input));
+      stdin.on("error", reject);
+    }) : await readFile(options.file, "utf8");
+    changes = JSON.parse(source);
+  } else throw new Error("Provide --file or --data.");
+  if (!Array.isArray(changes) || changes.length === 0 || changes.length > 500) {
+    throw new Error("Commit data must contain 1-500 changes.");
+  }
+  for (const change of changes) {
+    if (!change || typeof change !== "object" || !["projects", "project_changelogs", "contributors"].includes(change.table) ||
+      !["insert", "update", "delete"].includes(change.operation)) {
+      throw new Error("Invalid commit change.");
+    }
+    if (change.operation === "update" && typeof change.id === "string" && change.record && typeof change.record === "object") {
+      change.record.id = change.id;
+    }
+  }
+  if (options["dry-run"] === true) {
+    printJson({ dryRun: true, changes, summary: { count: changes.length } });
+    return;
+  }
+  const supabase = createSupabaseClient();
+  const oldKeys = new Set();
+  const retainedKeys = new Set();
+  for (const change of changes) {
+    if (change.table === "project_changelogs" && change.operation !== "delete" &&
+      change.record?.assets && Array.isArray(change.record.assets)) {
+      for (const asset of change.record.assets) {
+        if (asset.provider === "supabase-b" && typeof asset.objectKey === "string") retainedKeys.add(asset.objectKey);
+      }
+    }
+  }
+  const changelogIds = changes
+    .filter((change) => change.table === "project_changelogs" && change.operation !== "insert")
+    .map((change) => change.id ?? change.record?.id)
+    .filter(Boolean);
+  if (changelogIds.length > 0) {
+    const { data: oldChangelogs, error } = await supabase
+      .from("project_changelogs").select("assets").in("id", changelogIds);
+    if (error) throw error;
+    for (const changelog of oldChangelogs ?? []) {
+      for (const asset of Array.isArray(changelog.assets) ? changelog.assets : []) {
+        if (asset.provider === "supabase-b" && typeof asset.objectKey === "string") oldKeys.add(asset.objectKey);
+      }
+    }
+  }
+  const projectIds = changes
+    .filter((change) => change.table === "projects" && change.operation === "delete")
+    .map((change) => change.id)
+    .filter(Boolean);
+  if (projectIds.length > 0) {
+    const { data: projectChangelogs, error } = await supabase
+      .from("project_changelogs").select("assets").in("project_id", projectIds);
+    if (error) throw error;
+    for (const changelog of projectChangelogs ?? []) {
+      for (const asset of Array.isArray(changelog.assets) ? changelog.assets : []) {
+        if (asset.provider === "supabase-b" && typeof asset.objectKey === "string") oldKeys.add(asset.objectKey);
+      }
+    }
+  }
+  const { data, error } = await supabase.rpc("apply_projects_commit", { p_changes: changes });
+  if (error) throw error;
+  const removedKeys = [...oldKeys].filter((key) => !retainedKeys.has(key));
+  const cleanedStorage = [];
+  const warnings = [];
+  if (removedKeys.length > 0) {
+    const supabaseB = createSupabaseBClient();
+    const bucket = process.env.SUPABASE_B_BUCKET?.trim() || "neverlabs-releases";
+    for (const key of removedKeys) {
+      const { error: cleanupError } = await supabaseB.storage.from(bucket).remove([key]);
+      if (cleanupError) warnings.push({ objectKey: key, error: "storage cleanup failed" });
+      else cleanedStorage.push(key);
+    }
+  }
+  printJson({ applied: data, cleanedStorage, warnings });
+  if (warnings.length > 0) process.exitCode = 1;
+}
+
+function collectSupabaseBKeysFromAssets(assets) {
+  if (!Array.isArray(assets)) return [];
+  return [...new Set(assets
+    .filter((asset) => asset && typeof asset === "object" &&
+      asset.provider === "supabase-b" &&
+      typeof asset.objectKey === "string" &&
+      asset.objectKey.length > 0)
+    .map((asset) => asset.objectKey))];
+}
+
+const collectB2KeysFromAssets = collectSupabaseBKeysFromAssets;
+
+async function cleanupSupabaseBKeys(keys) {
+  const uniqueKeys = [...new Set(keys.filter((key) => typeof key === "string" && key.length > 0))];
+  if (uniqueKeys.length === 0) return { cleanedStorage: [], warnings: [] };
+  const supabaseB = createSupabaseBClient();
+  const bucket = process.env.SUPABASE_B_BUCKET?.trim() || "neverlabs-releases";
+  const cleanedStorage = [];
+  const warnings = [];
+  for (let index = 0; index < uniqueKeys.length; index += 100) {
+    const batch = uniqueKeys.slice(index, index + 100);
+    const { error } = await supabaseB.storage.from(bucket).remove(batch);
+    if (error) {
+      for (const key of batch) warnings.push({ objectKey: key, error: "storage cleanup failed" });
+    } else {
+      cleanedStorage.push(...batch);
+    }
+  }
+  return { cleanedStorage, warnings };
+}
+
+const cleanupB2Keys = cleanupSupabaseBKeys;
+
 async function main() {
   if (process.argv.slice(2).some((argument) => argument === "-h" || argument === "--help")) {
     console.log(usage);
@@ -356,6 +922,27 @@ async function main() {
   const { resource, action, options } = parseArguments(process.argv.slice(2));
   if (!resource || resource === "help" || options.help === true) {
     console.log(usage);
+    return;
+  }
+
+  if (resource === "status" || resource === "doctor") {
+    await handleStatus();
+    return;
+  }
+  if (resource === "storage") {
+    await handleStorage(resource, action, options);
+    return;
+  }
+  if (resource === "commit") {
+    await handleCommit(options);
+    return;
+  }
+  if (["changelogs", "releases", "project_changelogs", "release"].includes(resource)) {
+    await handleChangelogs(action, options);
+    return;
+  }
+  if (resource === "contributors") {
+    await handleContributors(action, options);
     return;
   }
 
@@ -428,6 +1015,21 @@ async function main() {
         values.published_at = new Date().toISOString();
       }
     }
+    if (table === "projects") {
+      if (values.contributors !== undefined) {
+        values.contributors = await resolveContributorReferences(supabase, values.contributors);
+      }
+      if (options["dry-run"] === true) {
+        printJson({ dryRun: true, change: { table: "projects", operation: "insert", record: values } });
+        return;
+      }
+      const { data, error } = await supabase.rpc("apply_projects_commit", {
+        p_changes: [{ table: "projects", operation: "insert", record: values }],
+      });
+      if (error) throw error;
+      printJson(data);
+      return;
+    }
     const { data, error } = await supabase
       .from(table)
       .insert(values)
@@ -474,6 +1076,33 @@ async function main() {
     if (Object.keys(values).length === 0 || "id" in values) {
       throw new Error("Update data must contain fields and must not include id.");
     }
+    if (table === "projects") {
+      const { data: current, error: currentError } = await supabase
+        .from("projects").select("*").eq("id", id).maybeSingle();
+      if (currentError) throw currentError;
+      if (!current) throw new Error("Project record not found.");
+      const { data: assignments, error: assignmentError } = await supabase
+        .from("project_contributors").select("contributor_id").eq("project_id", id).order("position");
+      if (assignmentError) throw assignmentError;
+      const record = {
+        ...current,
+        ...values,
+        contributors: (assignments ?? []).map((item) => item.contributor_id),
+      };
+      if (values.contributors !== undefined) {
+        record.contributors = await resolveContributorReferences(supabase, values.contributors);
+      }
+      if (options["dry-run"] === true) {
+        printJson({ dryRun: true, change: { table: "projects", operation: "update", record } });
+        return;
+      }
+      const { data, error } = await supabase.rpc("apply_projects_commit", {
+        p_changes: [{ table: "projects", operation: "update", record }],
+      });
+      if (error) throw error;
+      printJson(data);
+      return;
+    }
     const { data, error } = await supabase
       .from(table)
       .update(values)
@@ -486,7 +1115,81 @@ async function main() {
     return;
   }
 
+  if (options["dry-run"] === true) {
+    if (table === "projects") {
+      const { data: changelogs, error } = await supabase
+        .from("project_changelogs").select("assets").eq("project_id", id);
+      if (error) throw error;
+      const keys = [...new Set((changelogs ?? []).flatMap((changelog) =>
+        collectB2KeysFromAssets(changelog.assets)))];
+      printJson({ dryRun: true, change: { table: "projects", operation: "delete", id }, cleanupKeys: keys });
+      return;
+    }
+    if (table === "blog_posts") {
+      const { data: post, error } = await supabase
+        .from(table).select("cover_image").eq("id", id).maybeSingle();
+      if (error) throw error;
+      if (!post) throw new Error("blog record not found; no row was deleted.");
+      const coverKey = supabaseMediaObjectKey(post.cover_image);
+      printJson({
+        dryRun: true,
+        change: { table, operation: "delete", id },
+        cleanupKeys: coverKey ? [coverKey] : [],
+      });
+      return;
+    }
+    printJson({ dryRun: true, change: table === "blog_posts"
+      ? { table: "blog_posts", operation: "delete", id }
+      : { table, operation: "delete", id } });
+    return;
+  }
   if (await confirmDelete(resource, id, options)) {
+    if (table === "projects") {
+      if (options["dry-run"] === true) {
+        printJson({ dryRun: true, change: { table: "projects", operation: "delete", id } });
+        return;
+      }
+      const { data: changelogs, error: changelogError } = await supabase
+        .from("project_changelogs").select("assets").eq("project_id", id);
+      if (changelogError) throw changelogError;
+      const keys = [...new Set((changelogs ?? []).flatMap((changelog) =>
+        collectB2KeysFromAssets(changelog.assets)))];
+      const { data, error } = await supabase.rpc("apply_projects_commit", {
+        p_changes: [{ table: "projects", operation: "delete", id }],
+      });
+      if (error) throw error;
+      const cleanup = await cleanupB2Keys(keys);
+      printJson({ applied: data, deleted: id, cleanedStorage: cleanup.cleanedStorage, warnings: cleanup.warnings });
+      if (cleanup.warnings.length > 0) process.exitCode = 1;
+      return;
+    }
+    if (table === "blog_posts") {
+      const { data: post, error: readError } = await supabase
+        .from(table).select("cover_image").eq("id", id).maybeSingle();
+      if (readError) throw readError;
+      if (!post) throw new Error("blog record not found; no row was deleted.");
+
+      const coverKey = supabaseMediaObjectKey(post.cover_image);
+      const { data, error } = await supabase
+        .from(table)
+        .delete()
+        .eq("id", id)
+        .select("id")
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error(`${resource} record not found; no row was deleted.`);
+
+      const cleanedStorage = [];
+      const warnings = [];
+      if (coverKey) {
+        const { error: cleanupError } = await supabase.storage.from("project-media").remove([coverKey]);
+        if (cleanupError) warnings.push({ objectKey: coverKey, error: "storage cleanup failed" });
+        else cleanedStorage.push(coverKey);
+      }
+      printJson({ deleted: data.id, cleanedStorage, warnings });
+      if (warnings.length > 0) process.exitCode = 1;
+      return;
+    }
     const { data, error } = await supabase
       .from(table)
       .delete()
@@ -516,6 +1219,8 @@ main().catch((error) => {
     "ADMIN_SESSION_SECRET",
     "CRON_SECRET",
     "SUPABASE_URL",
+    "SUPABASE_B_URL",
+    "SUPABASE_B_SERVICE_ROLE_KEY",
   ]) {
     const secret = process.env[name];
     if (secret) message = message.replaceAll(secret, "[redacted]");

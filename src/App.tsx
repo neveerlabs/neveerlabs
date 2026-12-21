@@ -771,7 +771,7 @@ function LanyardCard({ language }: { language: Language }) {
             <img
               alt="Muhammad Syalman Al Farizi"
               className="absolute -bottom-[38px] left-1/2 z-20 h-[76px] w-[76px] shrink-0 -translate-x-1/2 rounded-full border-[3px] border-white object-cover shadow-md"
-              src="/images/image.jpeg"
+              src="/images/profile-avatar.png"
             />
           </div>
 
@@ -993,28 +993,42 @@ function HomePage({
                 return (
                   <li className="home-release-row" key={project.id}>
                     <span aria-hidden="true" className="home-release-marker" />
-                    <div className="home-release-main">
-                      <h3>{project.name}</h3>
-                      <div className="home-release-meta">
-                        {statusLabel && (
-                          <span
-                            className={`home-release-status home-release-status--${changelog.release}`}
-                          >
-                            {statusLabel}
-                          </span>
-                        )}
-                        <span className="home-release-version">{versionLabel}</span>
-                        <span aria-hidden="true" className="home-release-separator">·</span>
-                        <time dateTime={changelog.released_at}>
-                          {new Intl.DateTimeFormat(dateLocale, {
-                            year: "numeric",
-                            month: "short",
-                            day: "numeric",
-                          }).format(new Date(changelog.released_at))}
-                        </time>
+                    <a
+                      aria-label={`${project.name}, ${versionLabel}, ${text.viewRelease}`}
+                      className="home-release-main-link"
+                      href={releaseHref}
+                      onClick={(event) =>
+                        onNavigate(
+                          event,
+                          "project-releases",
+                          project.name,
+                          changelog.version,
+                        )
+                      }
+                    >
+                      <div className="home-release-main">
+                        <h3>{project.name}</h3>
+                        <div className="home-release-meta">
+                          {statusLabel && (
+                            <span
+                              className={`home-release-status home-release-status--${changelog.release}`}
+                            >
+                              {statusLabel}
+                            </span>
+                          )}
+                          <span className="home-release-version">{versionLabel}</span>
+                          <span aria-hidden="true" className="home-release-separator">·</span>
+                          <time dateTime={changelog.released_at}>
+                            {new Intl.DateTimeFormat(dateLocale, {
+                              year: "numeric",
+                              month: "short",
+                              day: "numeric",
+                            }).format(new Date(changelog.released_at))}
+                          </time>
+                        </div>
+                        <p>{summary}</p>
                       </div>
-                      <p>{summary}</p>
-                    </div>
+                    </a>
                     <a
                       className="home-release-link"
                       href={releaseHref}
@@ -2126,7 +2140,7 @@ function PortfolioApp() {
         <div className="footer-bottom">
           <span>
             <span className="footer-bottom-desktop">
-              © 2027 Neverlabs · Operating since 2027. All rights reserved.
+              © 2027 Neverlabs · Operating since 2026. All rights reserved.
             </span>
             <span className="footer-bottom-mobile">© 2027 Neverlabs. All rights reserved.</span>
           </span>
