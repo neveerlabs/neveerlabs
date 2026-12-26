@@ -25,9 +25,9 @@ type ServiceRoleClientFactory = (
 ) => ReturnType<typeof createServiceRoleClient>;
 
 const projectListCacheControl =
-  "public, s-maxage=300, stale-while-revalidate=600";
+  "no-store, no-cache, must-revalidate";
 const projectDetailCacheControl =
-  "public, s-maxage=600, stale-while-revalidate=1200";
+  "no-store, no-cache, must-revalidate";
 const publicProjectColumns =
   "id,name,visibility,platform,description,framework,keyword,primary_media,media,url,created_at,completed_at,sort_order,footer_pin_order";
 const publicChangelogColumns =
@@ -48,6 +48,7 @@ export async function handleProjectsRequest(
   clientFactory: ServiceRoleClientFactory = createServiceRoleClient,
 ): Promise<void> {
   response.setHeader("Cache-Control", "no-store");
+  response.setHeader("CDN-Cache-Control", "no-store");
   response.setHeader("Content-Type", "application/json; charset=utf-8");
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");

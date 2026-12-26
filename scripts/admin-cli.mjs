@@ -269,7 +269,14 @@ function stripProjectPassword(value) {
   const hasPassword = typeof stripped.password === "string" &&
     stripped.password.length > 0;
   delete stripped.password;
-  return { ...stripped, has_password: hasPassword };
+  return hasPassword
+    ? { ...stripped, has_password: true, password: "********" }
+    : { ...stripped, has_password: false };
+}
+
+function isPasswordSentinel(value) {
+  return typeof value === "string" &&
+    ["********", "••••••••", "••••••••••••", "[set]"].includes(value);
 }
 
 function throwProjectPasswordCommitError(error) {
@@ -297,18 +304,25 @@ async function normalizeProjectPassword(record, operation) {
   if (normalized.visibility === "public" || normalized.visibility === null) {
     normalized.password = null;
   } else if (normalized.visibility === "private") {
-    if (typeof password === "string" && password.length > 0) {
+    if (isPasswordSentinel(password)) {
+      if (operation === "insert") {
+        throw new Error("A private project requires a download password.");
+      }
+      delete normalized.password;
+    } else if (typeof password === "string" && password.length > 0) {
       normalized.password = await hashProjectPassword(password);
     } else if (password === null) {
       if (operation === "insert") {
         throw new Error("A private project requires a download password.");
       }
-      normalized.password = null;
+      delete normalized.password;
     } else if (operation === "insert") {
       throw new Error("A private project requires a download password.");
     } else {
       delete normalized.password;
     }
+  } else if (isPasswordSentinel(password)) {
+    if (operation !== "insert") delete normalized.password;
   } else if (typeof password === "string" && password.length > 0) {
     normalized.password = await hashProjectPassword(password);
   } else if (password === null) {

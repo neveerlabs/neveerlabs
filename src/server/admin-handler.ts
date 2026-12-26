@@ -32,6 +32,11 @@ export interface AdminRequest extends AsyncIterable<Uint8Array> {
   body?: unknown;
 }
 
+function isPasswordSentinel(value: unknown): boolean {
+  return typeof value === "string" &&
+    ["********", "••••••••", "••••••••••••", "[set]"].includes(value);
+}
+
 function projectRowForAdmin(value: unknown): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const row = { ...(value as Record<string, unknown>) };
@@ -67,7 +72,15 @@ async function normalizeProjectChanges(changes: unknown[]): Promise<unknown[]> {
     if (visibility === "public" || visibility === null) {
       project.password = null;
     } else if (visibility === "private") {
-      if (typeof password === "string" && password.length > 0) {
+      if (isPasswordSentinel(password)) {
+        if (changeRecord.operation === "insert") {
+          throw new RequestBodyError(
+            "A private project requires a download password.",
+            400,
+          );
+        }
+        delete project.password;
+      } else if (typeof password === "string" && password.length > 0) {
         project.password = await hashProjectPassword(password);
       } else if (password === null) {
         if (changeRecord.operation === "insert") {
@@ -76,7 +89,7 @@ async function normalizeProjectChanges(changes: unknown[]): Promise<unknown[]> {
             400,
           );
         }
-        project.password = null;
+        delete project.password;
       } else if (changeRecord.operation === "insert") {
         throw new RequestBodyError(
           "A private project requires a download password.",
@@ -85,6 +98,8 @@ async function normalizeProjectChanges(changes: unknown[]): Promise<unknown[]> {
       } else {
         delete project.password;
       }
+    } else if (isPasswordSentinel(password)) {
+      if (changeRecord.operation !== "insert") delete project.password;
     } else if (typeof password === "string" && password.length > 0) {
       project.password = await hashProjectPassword(password);
     } else if (password === null) {
@@ -1006,6 +1021,7 @@ export async function handleAdminRequest(
     createServiceRoleClient,
 ): Promise<void> {
   response.setHeader("Cache-Control", "no-store");
+  response.setHeader("CDN-Cache-Control", "no-store");
   response.setHeader("Content-Type", "application/json; charset=utf-8");
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");

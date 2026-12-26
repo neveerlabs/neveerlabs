@@ -20,6 +20,13 @@ export function releaseAssetPath(
   return `/archive/projects/${encodeURIComponent(projectSlug(projectName))}/releases/${releaseVersionPath(version)}/download/${encodeURIComponent(fileName)}`;
 }
 
+export function releaseAllAssetsPath(
+  projectName: string,
+  version: string,
+): string {
+  return `/archive/projects/${encodeURIComponent(projectSlug(projectName))}/releases/${releaseVersionPath(version)}/download/`;
+}
+
 export function projectMediaPath(projectName: string, mediaUrl: string): string {
   let fileName = "";
   try {

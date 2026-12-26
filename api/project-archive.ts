@@ -29,11 +29,12 @@ export default async function projectArchiveHandler(
   if (
     (type !== "media" && type !== "release") ||
     !project ||
-    !file ||
+    (type === "media" && !file) ||
+    (type === "release" && file !== null && !file) ||
     project.length > 180 ||
-    file.length > 255 ||
+    (file !== null && file.length > 255) ||
     /[\u0000-\u001f\u007f/\\]/.test(project) ||
-    /[\u0000-\u001f\u007f/\\]/.test(file) ||
+    (file !== null && /[\u0000-\u001f\u007f/\\]/.test(file)) ||
     (type === "release" &&
       (!version ||
         version.length > 120 ||
@@ -46,7 +47,9 @@ export default async function projectArchiveHandler(
 
   const archivePath = type === "media"
     ? `/projects/${encodeURIComponent(project)}/archive/public/media/${encodeURIComponent(file)}`
-    : `/projects/${encodeURIComponent(project)}/archive/public/release/${encodeURIComponent(version ?? "")}/${encodeURIComponent(file)}`;
+    : file === null
+      ? `/projects/${encodeURIComponent(project)}/archive/public/release/${encodeURIComponent(version ?? "")}`
+      : `/projects/${encodeURIComponent(project)}/archive/public/release/${encodeURIComponent(version ?? "")}/${encodeURIComponent(file)}`;
 
   await handleReleaseArchiveRequest(
     {

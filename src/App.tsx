@@ -1443,7 +1443,10 @@ function PortfolioApp() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetch("/api/projects?footer=pinned", { signal: controller.signal })
+    void fetch("/api/projects?footer=pinned", {
+      cache: "no-store",
+      signal: controller.signal,
+    })
       .then(async (response) => {
         if (!response.ok) {
           throw new Error(`Pinned projects API returned ${response.status}.`);
@@ -1599,7 +1602,7 @@ function PortfolioApp() {
     setProjectsLoading(true);
     setProjectsError(null);
     if (isProjectDetailPage) setSelectedProject(null);
-    void fetch(endpoint, { signal: controller.signal })
+    void fetch(endpoint, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (response.status === 404 && isProjectDetailPage) {
           setSelectedProject(null);
@@ -1633,7 +1636,7 @@ function PortfolioApp() {
     if (currentPage !== "project-detail" || hasLoadedProjects.current) return;
 
     const controller = new AbortController();
-    void fetch("/api/projects", { signal: controller.signal })
+    void fetch("/api/projects", { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) {
           throw new Error(`Projects API returned ${response.status}.`);

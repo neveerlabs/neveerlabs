@@ -1578,7 +1578,13 @@ export function ProjectDetailPage({
             href,
             releaseDownloadFileName(href),
             project.visibility === "private",
-          ).catch(() => undefined);
+          ).catch((error: unknown) => {
+            releaseDownload.showNotice(
+              error instanceof Error
+                ? error.message
+                : text.downloadFailed,
+            );
+          });
         }}
       >
         <MarkdownContent source={projectDescription(project, language)} />

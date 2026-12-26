@@ -344,9 +344,15 @@ begin
           media = media_value,
           url = nullif(record_data ->> 'url', ''),
           password = case
-            when record_data ? 'password'
-              then nullif(record_data ->> 'password', '')
-            else current_project.password
+            when coalesce(
+              record_data ->> 'visibility',
+              current_project.visibility
+            ) = 'private'
+              then coalesce(
+                nullif(record_data ->> 'password', ''),
+                current_project.password
+              )
+            else nullif(record_data ->> 'password', '')
           end,
           completed_at = nullif(record_data ->> 'completed_at', '')::timestamptz,
           sort_order = coalesce(nullif(record_data ->> 'sort_order', '')::integer, 0),

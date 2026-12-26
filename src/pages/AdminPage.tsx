@@ -57,7 +57,7 @@ type Operation = "insert" | "update" | "delete";
 type ProjectRow = Omit<Project, "changelogs"> & {
   has_password?: boolean;
 };
-type ProjectDraft = Omit<ProjectRow, "id" | "has_password"> & {
+type ProjectDraft = Omit<ProjectRow, "id"> & {
   id?: string;
   password?: string | null;
 };
@@ -692,10 +692,8 @@ function referenceFromInput(
 
 function projectDraft(record?: ProjectRow): ProjectDraft {
   if (record) {
-    const projectRecord = { ...record };
-    delete projectRecord.has_password;
     return {
-        ...projectRecord,
+        ...record,
         description: { ...record.description },
         framework: record.framework,
         keyword: record.keyword,
@@ -908,12 +906,6 @@ function ProjectPlatformPicker({
   selected: ProjectPlatform[];
   onChange: (platforms: ProjectPlatform[]) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const pickerRef = useRef<HTMLDivElement>(null);
-  const pickerId = useId();
-
-  useDismissOnOutsideClick(pickerRef, open, () => setOpen(false));
-
   const togglePlatform = (platform: ProjectPlatform, checked: boolean) => {
     const next = new Set(selected);
     if (checked) next.add(platform);
@@ -922,51 +914,28 @@ function ProjectPlatformPicker({
   };
 
   return (
-    <div className={`admin-field admin-project-value-field${open ? " is-open" : ""}`}>
+    <div className="admin-field">
       <span className="admin-field-label">Platform</span>
-      <div className="admin-project-value-picker" ref={pickerRef}>
-        <button
-          aria-controls={pickerId}
-          aria-expanded={open}
-          aria-haspopup="dialog"
-          className="admin-project-value-picker-trigger"
-          onClick={() => setOpen((current) => !current)}
-          type="button"
-        >
-          <span>
-            {selected.length ? `${selected.length} selected` : "Select platforms"}
-          </span>
-          <ChevronDown aria-hidden="true" size={14} />
-        </button>
-        {open && (
-          <div
-            aria-label="Select project platforms"
-            className="admin-project-value-picker-menu"
-            id={pickerId}
-            role="dialog"
-          >
-            <div
-              aria-label="Available platforms"
-              className="admin-project-value-options"
-              role="group"
-            >
-              {platforms.map((platform) => (
-                <div className="admin-project-value-option" key={platform}>
-                  <label className="admin-project-value-choice">
-                    <input
-                      checked={selected.includes(platform)}
-                      onChange={(event) =>
-                        togglePlatform(platform, event.target.checked)
-                      }
-                      type="checkbox"
-                    />
-                    <span>{platform}</span>
-                  </label>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+      <div className="admin-platform-picker">
+        <span className="admin-platform-summary">
+          {selected.length ? `${selected.length} selected` : "Select platforms"}
+        </span>
+        <div aria-label="Available platforms" className="admin-platform-options" role="group">
+          {platforms.map((platform) => {
+            const isSelected = selected.includes(platform);
+            return (
+              <button
+                aria-pressed={isSelected}
+                className={`admin-platform-option${isSelected ? " is-selected" : ""}`}
+                key={platform}
+                onClick={() => togglePlatform(platform, !isSelected)}
+                type="button"
+              >
+                {platform}
+              </button>
+            );
+          })}
+        </div>
       </div>
       <span className="admin-field-hint">
         Select all platforms that apply.
@@ -2046,6 +2015,7 @@ function ProjectEditor({
   onDeleteFramework: (value: string, replacement?: string) => string[];
 }) {
   const [record, setRecord] = useState<ProjectDraft>(() => structuredClone(initial));
+  const [passwordDirty, setPasswordDirty] = useState(false);
   const update = (patch: Partial<ProjectDraft>) => {
     const next = { ...record, ...patch };
     setRecord(next);
@@ -2103,8 +2073,10 @@ function ProjectEditor({
               update({
                 visibility,
                 password: visibility === "public" ? null : undefined,
+                has_password: visibility === "public" ? false : record.has_password,
                 footer_pin_order: visibility !== null ? record.footer_pin_order : null,
               });
+              setPasswordDirty(false);
             }}>
               <option value="private">Private</option>
               <option value="public">Public</option>
@@ -2116,14 +2088,31 @@ function ProjectEditor({
               <input
                 autoComplete="new-password"
                 className="admin-input"
+                placeholder={record.has_password ? undefined : "Enter password"}
                 type="password"
-                value={record.password ?? ""}
-                onChange={(event) => update({
-                  password: event.target.value || undefined,
-                })}
+                value={
+                  record.has_password && !passwordDirty
+                    ? "••••••••••••"
+                    : record.password ?? ""
+                }
+                onFocus={(event) => {
+                  if (record.has_password && !passwordDirty) {
+                    setPasswordDirty(true);
+                    update({ password: undefined });
+                    event.currentTarget.select();
+                  }
+                }}
+                onChange={(event) => {
+                  setPasswordDirty(true);
+                  update({ password: event.target.value || undefined });
+                }}
               />
               <span className="admin-field-hint">
-                Used to download release assets for this private project.
+                {record.has_password && !passwordDirty
+                  ? "Password is already set (hidden). Type a new password to replace it."
+                  : record.has_password
+                  ? "A new password will replace the existing password."
+                  : "Used to download release assets for this private project."}
               </span>
             </Field>
           )}
@@ -2881,7 +2870,21 @@ function MediaPickerDialog({
             <div className="admin-empty-state">{search ? "No matching media." : "This folder is empty."}</div>
           ) : matchingItems.map((item) => (
             <div className="admin-media-item" key={item.path}>
-              <span className="admin-media-item-icon">{item.type === "folder" ? <Folder size={18} /> : <FileImage size={18} />}</span>
+              <span className="admin-media-item-icon">
+                {item.type === "folder" ? (
+                  <Folder size={18} />
+                ) : item.contentType?.startsWith("image/") && item.publicUrl ? (
+                  <img
+                    alt=""
+                    height={40}
+                    src={item.publicUrl}
+                    style={{ height: 40, objectFit: "cover", width: 40 }}
+                    width={40}
+                  />
+                ) : (
+                  <FileImage size={18} />
+                )}
+              </span>
               <span className="admin-media-item-copy">
                 <strong>{item.name}</strong>
                 <small>{item.type === "folder" ? "Folder" : [item.contentType, formatBytes(item.size)].filter(Boolean).join(" · ")}</small>
@@ -3096,6 +3099,14 @@ function clearAdminWorkspaceState(): void {
     window.sessionStorage.removeItem(ADMIN_BLOG_DRAFT_STORAGE_KEY);
   } catch {
     // Security logout must continue even if sessionStorage is unavailable.
+  }
+}
+
+function clearAdminWorkspaceSnapshot(): void {
+  try {
+    window.sessionStorage.removeItem(ADMIN_WORKSPACE_STORAGE_KEY);
+  } catch {
+    // Workspace cleanup is best-effort and must never block a successful commit.
   }
 }
 
@@ -5464,7 +5475,12 @@ export function AdminPage() {
     setActionBusy(true);
     setError("");
     setNotice("");
-    const changes = [...staged.values()];
+    const changes = [...staged.values()].map((change) => {
+      if (change.table !== "projects" || !change.record) return change;
+      const record = { ...(change.record as ProjectDraft) };
+      delete record.has_password;
+      return { ...change, record };
+    });
     const pathsRemovedFromProjects = removedProjectStoragePaths(
       projects,
       remainingProjects,
@@ -5579,6 +5595,7 @@ export function AdminPage() {
       setStagedMediaDeletions(new Set());
       setPendingUploads(new Map());
       setReleaseSessionObjectKeys(new Set());
+      clearAdminWorkspaceSnapshot();
       const activeEditorChange = editor
         ? changes.find(
             (change) =>

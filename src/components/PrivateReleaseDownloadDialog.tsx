@@ -16,6 +16,7 @@ const dialogText = {
     submit: "Download",
     invalid: "Invalid password.",
     unavailable: "Download is temporarily unavailable.",
+    unreachable: "The download endpoint could not be reached.",
   },
   zh: {
     title: "私有发行文件密码",
@@ -25,6 +26,7 @@ const dialogText = {
     submit: "下载",
     invalid: "密码无效。",
     unavailable: "下载暂时不可用。",
+    unreachable: "无法访问下载端点。",
   },
 } as const;
 
@@ -47,20 +49,25 @@ async function downloadResponse(response: Response, fileName: string): Promise<v
 
 async function responseErrorMessage(response: Response): Promise<string> {
   try {
-    const body = await response.json() as { error?: unknown };
+    const body = await response.clone().json() as { error?: unknown };
     if (typeof body.error === "string" && body.error.length > 0) {
       return body.error;
     }
   } catch {
     return `Download failed (${response.status}).`;
   }
-  return `Download failed (${response.status}).`;
+  return `Download failed (HTTP ${response.status}).`;
+}
+
+function sameOriginReleasePath(href: string): string {
+  const url = new URL(href, window.location.origin);
+  return `${url.pathname}${url.search}`;
 }
 
 export function isReleaseDownloadHref(href: string): boolean {
   try {
-    const pathname = new URL(href, window.location.origin).pathname;
-    return /^\/archive\/projects\/[^/]+\/releases\/[^/]+\/download\/[^/]+$/u.test(pathname);
+    const pathname = new URL(sameOriginReleasePath(href), window.location.origin).pathname;
+    return /^\/archive\/projects\/[^/]+\/releases\/[^/]+\/download(?:\/[^/]+)?\/?$/u.test(pathname);
   } catch {
     return false;
   }
@@ -68,8 +75,10 @@ export function isReleaseDownloadHref(href: string): boolean {
 
 export function releaseDownloadFileName(href: string): string {
   try {
-    const pathname = new URL(href, window.location.origin).pathname;
-    return decodeURIComponent(pathname.split("/").filter(Boolean).at(-1) ?? "release");
+    const pathname = new URL(sameOriginReleasePath(href), window.location.origin).pathname;
+    const segments = pathname.split("/").filter(Boolean);
+    if (segments.at(-1) === "download") return "assets.zip";
+    return decodeURIComponent(segments.at(-1) ?? "release");
   } catch {
     return "release";
   }
@@ -99,7 +108,7 @@ export function useReleaseDownload(language: Language) {
     setError(null);
     setNotice(null);
     try {
-      const response = await fetch(href, { signal });
+      const response = await fetch(sameOriginReleasePath(href), { signal });
       if (response.ok) {
         await downloadResponse(response, fileName);
         return true;
@@ -111,12 +120,13 @@ export function useReleaseDownload(language: Language) {
       }
       throw new Error(await responseErrorMessage(response));
     } catch (caught) {
-      setNotice(
-        caught instanceof Error && caught.name !== "TypeError"
+      const message = caught instanceof TypeError
+        ? dialogText[language].unreachable
+        : caught instanceof Error
           ? caught.message
-          : dialogText[language].unavailable,
-      );
-      throw caught;
+          : dialogText[language].unavailable;
+      setNotice(message);
+      throw new Error(message);
     } finally {
       setLoading(false);
     }
@@ -128,7 +138,7 @@ export function useReleaseDownload(language: Language) {
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch(pendingDownload.href, {
+      const response = await fetch(sameOriginReleasePath(pendingDownload.href), {
         headers: { "X-Download-Password": password },
       });
       if (response.ok) {
@@ -141,8 +151,14 @@ export function useReleaseDownload(language: Language) {
         return;
       }
       setError(await responseErrorMessage(response));
-    } catch {
-      setError(dialogText[language].unavailable);
+    } catch (caught) {
+      setError(
+        caught instanceof TypeError
+          ? dialogText[language].unreachable
+          : caught instanceof Error
+            ? caught.message
+            : dialogText[language].unavailable,
+      );
     } finally {
       setLoading(false);
     }
@@ -152,6 +168,7 @@ export function useReleaseDownload(language: Language) {
     download,
     notice,
     clearNotice: () => setNotice(null),
+    showNotice: (message: string) => setNotice(message),
     dialogProps: {
       open,
       loading,
@@ -190,10 +207,14 @@ export function PrivateReleaseDownloadDialog({
     <div
       aria-modal="true"
       className="fixed inset-0 z-[120] flex items-center justify-center bg-black/45 p-4"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onCancel();
+      }}
       role="dialog"
     >
       <form
         className="w-full max-w-md rounded-lg border border-[#d8d6d1] bg-white p-5 shadow-xl"
+        onClick={(event) => event.stopPropagation()}
         onSubmit={(event) => {
           event.preventDefault();
           if (password.length > 0) void onSubmit(password);

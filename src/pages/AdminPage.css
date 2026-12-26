@@ -890,7 +890,50 @@
 }
 
 .admin-project-value-field.is-open {
-  z-index: 20;
+  z-index: 1000;
+}
+
+.admin-platform-picker {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.admin-platform-summary {
+  color: #686c76;
+  font-size: 10px;
+}
+
+.admin-platform-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-platform-option {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 9px;
+  border: 1px solid #dfe2e8;
+  border-radius: 999px;
+  background: #fff;
+  color: #4b505b;
+  cursor: pointer;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.admin-platform-option:hover {
+  border-color: #bfc8ef;
+  background: #f7f8fb;
+}
+
+.admin-platform-option.is-selected {
+  border-color: #536fe8;
+  background: #536fe8;
+  color: #fff;
 }
 
 .admin-project-value-picker {
@@ -922,14 +965,19 @@
 
 .admin-project-value-picker-menu {
   position: absolute;
-  z-index: 30;
+  z-index: 1001;
   top: calc(100% + 5px);
   right: 0;
   display: flex;
   width: min(420px, calc(100vw - 48px));
   max-height: min(420px, 65vh);
   flex-direction: column;
-  overflow: hidden;
+  min-height: 34px;
+  overflow: visible;
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+  isolation: isolate;
   border: 1px solid #dfe2e8;
   border-radius: 8px;
   background: #fff;
@@ -937,8 +985,13 @@
 }
 
 .admin-project-value-options {
+  display: block;
+  flex: 1 1 auto;
   min-height: 0;
+  max-height: min(420px, 65vh);
   overflow-y: auto;
+  opacity: 1 !important;
+  visibility: visible !important;
   padding: 5px;
 }
 
@@ -950,6 +1003,8 @@
   gap: 6px;
   padding: 3px 4px 3px 7px;
   border-radius: 5px;
+  opacity: 1 !important;
+  visibility: visible !important;
 }
 
 .admin-project-value-option:hover {
@@ -966,6 +1021,8 @@
   color: #4b505b;
   cursor: pointer;
   font-size: 11px;
+  opacity: 1 !important;
+  visibility: visible !important;
 }
 
 .admin-project-value-choice input {
@@ -973,12 +1030,17 @@
   height: 14px;
   flex: none;
   accent-color: #536fe8;
+  opacity: 1 !important;
+  visibility: visible !important;
 }
 
 .admin-project-value-choice span {
+  color: #4b505b;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  opacity: 1 !important;
+  visibility: visible !important;
 }
 
 .admin-project-value-actions,

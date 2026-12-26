@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import JSZip from "jszip";
 import { after, describe, it } from "node:test";
 import { createServer } from "vite";
 
@@ -944,6 +945,8 @@ describe("admin request security", () => {
       () => client,
     );
     assert.equal(projectsResponse.statusCode, 200);
+    assert.equal(projectsResponse.headers["cache-control"], "no-store");
+    assert.equal(projectsResponse.headers["cdn-cache-control"], "no-store");
     const privateProject = projectsResponse.body.find(
       (project) => project.name === "Private Project",
     );
@@ -994,6 +997,86 @@ describe("admin request security", () => {
     );
     assert.equal(response.statusCode, 400);
     assert.equal(response.body.error, "Private projects need a download password");
+  });
+
+  it("treats password mask sentinels as unchanged private project passwords", async () => {
+    const cookie = await adminSessionCookie();
+    const calls = [];
+    const client = fakeClient({}, calls);
+    const response = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/commit",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          cookie,
+          "content-type": "application/json",
+        },
+        body: {
+          changes: [{
+            table: "projects",
+            operation: "update",
+            record: {
+              id: "550e8400-e29b-41d4-a716-446655440000",
+              name: "Private Project",
+              visibility: "private",
+              password: "********",
+            },
+          }],
+          mediaPathsToDelete: [],
+        },
+      }),
+      response,
+      env,
+      () => client,
+    );
+    assert.equal(response.statusCode, 200);
+    const rpcCall = calls.find((call) =>
+      call.method === "rpc" && call.name === "apply_projects_commit",
+    );
+    assert.equal("password" in rpcCall.args.p_changes[0].record, false);
+  });
+
+  it("does not clear a private project password when update sends null", async () => {
+    const cookie = await adminSessionCookie();
+    const calls = [];
+    const client = fakeClient({}, calls);
+    const response = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/commit",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          cookie,
+          "content-type": "application/json",
+        },
+        body: {
+          changes: [{
+            table: "projects",
+            operation: "update",
+            record: {
+              id: "550e8400-e29b-41d4-a716-446655440000",
+              name: "Private Project",
+              visibility: "private",
+              password: null,
+            },
+          }],
+          mediaPathsToDelete: [],
+        },
+      }),
+      response,
+      env,
+      () => client,
+    );
+    assert.equal(response.statusCode, 200);
+    const rpcCall = calls.find((call) =>
+      call.method === "rpc" && call.name === "apply_projects_commit",
+    );
+    assert.equal("password" in rpcCall.args.p_changes[0].record, false);
   });
 
   it("returns explicit client errors for malformed and oversized JSON", async () => {
@@ -1328,8 +1411,9 @@ describe("public data and validation boundaries", () => {
     assert.equal(listResponse.statusCode, 200);
     assert.equal(
       listResponse.headers["cache-control"],
-      "public, s-maxage=300, stale-while-revalidate=600",
+      "no-store, no-cache, must-revalidate",
     );
+    assert.equal(listResponse.headers["cdn-cache-control"], "no-store");
     assert.deepEqual(
       listResponse.body.map((project) => project.name),
       ["Public", "Private Project"],
@@ -1357,8 +1441,9 @@ describe("public data and validation boundaries", () => {
     assert.equal(detailResponse.statusCode, 200);
     assert.equal(
       detailResponse.headers["cache-control"],
-      "public, s-maxage=600, stale-while-revalidate=1200",
+      "no-store, no-cache, must-revalidate",
     );
+    assert.equal(detailResponse.headers["cdn-cache-control"], "no-store");
     assert.equal(detailResponse.body.name, "Private Project");
 
     const malformedResponse = responseMock();
@@ -1641,6 +1726,26 @@ describe("public data and validation boundaries", () => {
       );
       assert.equal(publicResponse.statusCode, 200);
 
+      const publicAllResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/public-project/releases/v1.0/download",
+          headers: { host: "localhost" },
+        }),
+        publicAllResponse,
+        env,
+        () => client,
+      );
+      assert.equal(publicAllResponse.statusCode, 200);
+      assert.equal(publicAllResponse.headers["content-type"], "application/zip");
+      assert.match(
+        publicAllResponse.headers["content-disposition"],
+        /Public-Project-v1\.0-assets\.zip/,
+      );
+      const publicZip = await JSZip.loadAsync(publicAllResponse.body);
+      assert.equal(await publicZip.file("public.zip").async("string"), "\u0001\u0002\u0003");
+
       const missingPasswordResponse = responseMock();
       await archive.handleReleaseArchiveRequest(
         requestMock({
@@ -1654,6 +1759,20 @@ describe("public data and validation boundaries", () => {
       );
       assert.equal(missingPasswordResponse.statusCode, 401);
       assert.equal(missingPasswordResponse.body.error, "Release password required.");
+
+      const missingPasswordAllResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/releases/latest/download/",
+          headers: { host: "localhost" },
+        }),
+        missingPasswordAllResponse,
+        env,
+        () => client,
+      );
+      assert.equal(missingPasswordAllResponse.statusCode, 401);
+      assert.equal(missingPasswordAllResponse.body.error, "Release password required.");
 
       const wrongPasswordResponse = responseMock();
       await archive.handleReleaseArchiveRequest(
@@ -1692,6 +1811,31 @@ describe("public data and validation boundaries", () => {
       assert.match(passwordResponse.headers["set-cookie"], /Max-Age=60/);
       assert.equal(passwordResponse.headers["cache-control"], "private, no-store");
       assert.equal(passwordResponse.headers.vary, "Cookie");
+
+      const passwordAllResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/releases/latest/download/",
+          headers: {
+            host: "localhost",
+            "x-download-password": "secret",
+          },
+        }),
+        passwordAllResponse,
+        env,
+        () => client,
+      );
+      assert.equal(passwordAllResponse.statusCode, 200);
+      assert.equal(passwordAllResponse.headers["content-type"], "application/zip");
+      assert.equal(passwordAllResponse.headers["cache-control"], "private, no-store");
+      assert.equal(passwordAllResponse.headers.vary, "Cookie");
+      assert.match(
+        passwordAllResponse.headers["content-disposition"],
+        /Private-Project-latest-assets\.zip/,
+      );
+      const privateZip = await JSZip.loadAsync(passwordAllResponse.body);
+      assert.equal(await privateZip.file("latest.zip").async("string"), "\u0001\u0002\u0003");
 
       const cookie = passwordResponse.headers["set-cookie"].split(";")[0];
       const cookieResponse = responseMock();
@@ -1769,9 +1913,27 @@ describe("public data and validation boundaries", () => {
       );
       assert.equal(unconfiguredResponse.statusCode, 403);
       assert.equal(unconfiguredResponse.body.error, "Release access is not configured.");
+      const invalidSecretResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/releases/v1.0/download/private.zip",
+          headers: { host: "localhost" },
+        }),
+        invalidSecretResponse,
+        { ...env, ADMIN_SESSION_SECRET: "short" },
+        () => client,
+      );
+      assert.equal(invalidSecretResponse.statusCode, 503);
+      assert.equal(
+        invalidSecretResponse.body.error,
+        "Release access is temporarily unavailable.",
+      );
       assert.deepEqual(fetchedUrls, [
         "https://cdn.example/public.zip",
+        "https://cdn.example/public.zip",
         "https://cdn.example/private.zip",
+        "https://cdn.example/latest.zip",
         "https://cdn.example/private.zip",
         "https://cdn.example/latest.zip",
       ]);
@@ -1827,6 +1989,10 @@ describe("public data and validation boundaries", () => {
       assert.equal(
         projectSlug.releaseAssetPath("Public Project", "v1.0", "v1.zip"),
         "/archive/projects/Public-Project/releases/v1.0/download/v1.zip",
+      );
+      assert.equal(
+        projectSlug.releaseAllAssetsPath("Public Project", "latest"),
+        "/archive/projects/Public-Project/releases/latest/download/",
       );
 
       const newPathResponse = responseMock();

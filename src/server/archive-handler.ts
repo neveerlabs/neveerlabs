@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import { extname } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import JSZip from "jszip";
 import { projectSlug } from "../utils/projectSlug.js";
 import { verifyProjectPassword } from "./project-password-core.mjs";
 import {
@@ -42,12 +43,11 @@ type ReleaseProject = {
 const releaseAccessCookieName = "neverlabs_release_access";
 const releaseAccessDurationSeconds = 60;
 
-async function findReleaseAsset(
+async function findReleaseAssets(
   supabase: ReturnType<typeof createServiceRoleClient>,
   projectId: string,
   version: string,
-  fileName: string,
-): Promise<ReleaseAsset | undefined> {
+): Promise<ReleaseAsset[]> {
   let query = supabase
     .from("project_changelogs")
     .select("assets")
@@ -59,10 +59,25 @@ async function findReleaseAsset(
   }
   const { data: release, error } = await query.maybeSingle();
   if (error) throw error;
-  return (release?.assets ?? []).find(
-    (item: { name?: unknown }) =>
-      typeof item.name === "string" && item.name === fileName,
-  ) as ReleaseAsset | undefined;
+  return Array.isArray(release?.assets)
+    ? release.assets.filter(
+        (item): item is ReleaseAsset =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof item.name === "string" &&
+          typeof item.url === "string",
+      )
+    : [];
+}
+
+async function findReleaseAsset(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  projectId: string,
+  version: string,
+  fileName: string,
+): Promise<ReleaseAsset | undefined> {
+  const assets = await findReleaseAssets(supabase, projectId, version);
+  return assets.find((item) => item.name === fileName);
 }
 
 function header(request: ArchiveRequest, name: string): string {
@@ -244,6 +259,65 @@ function safeRemoteUrl(value: unknown): value is string {
   }
 }
 
+async function createReleaseAssetsZip(
+  assets: ReleaseAsset[],
+): Promise<Uint8Array> {
+  const zip = new JSZip();
+  for (const asset of assets) {
+    if (!safeRemoteUrl(asset.url)) {
+      throw new Error("Invalid release asset URL.");
+    }
+    const downloaded = await fetch(asset.url, {
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!downloaded.ok) {
+      throw new Error("Release asset download failed.");
+    }
+    zip.file(asset.name, await downloaded.arrayBuffer());
+  }
+  return zip.generateAsync({
+    type: "uint8array",
+    compression: "DEFLATE",
+  });
+}
+
+async function serveReleaseAssetsZip(
+  request: ArchiveRequest,
+  response: ArchiveResponse,
+  env: Environment,
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  project: ReleaseProject,
+  version: string,
+): Promise<void> {
+  if (!await authorizeReleaseProject(request, response, env, project)) return;
+  const assets = await findReleaseAssets(supabase, project.id, version);
+  if (assets.length === 0) {
+    response.status(404).json({ error: "Release asset not found." });
+    return;
+  }
+  if (assets.some((asset) => !safeRemoteUrl(asset.url))) {
+    response.status(404).json({ error: "Release asset not found." });
+    return;
+  }
+  const bytes = await createReleaseAssetsZip(assets);
+  const filename = safeFilename(
+    `${projectSlug(project.name)}-${version}-assets.zip`,
+  );
+  response.setHeader("Content-Type", "application/zip");
+  response.setHeader(
+    "Content-Disposition",
+    `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+  );
+  response.setHeader(
+    "Cache-Control",
+    project.visibility === "private" ? "private, no-store" : "private, max-age=300",
+  );
+  response.setHeader("Content-Length", bytes.byteLength);
+  if (request.method === "HEAD") response.status(200).end();
+  else response.status(200).end(bytes);
+}
+
 function mediaContentType(fileName: string): string | null {
   const contentTypes: Record<string, string> = {
     ".avif": "image/avif",
@@ -280,6 +354,24 @@ export async function handleReleaseArchiveRequest(
     `http://${header(request, "host") || "localhost"}`,
   );
   const parts = url.pathname.split("/").filter(Boolean);
+  if (
+    parts.length === 6 &&
+    parts[0] === "archive" &&
+    parts[1] === "projects" &&
+    parts[3] === "releases" &&
+    parts[5] === "download"
+  ) {
+    parts.splice(
+      0,
+      parts.length,
+      "projects",
+      parts[2],
+      "archive",
+      "public",
+      "release",
+      parts[4],
+    );
+  }
   if (
     parts.length === 7 &&
     parts[0] === "archive" &&
@@ -433,6 +525,56 @@ export async function handleReleaseArchiveRequest(
     } catch (error) {
       logSafeError("Project media archive request failed:", error);
       response.status(503).json({ error: "Project media is temporarily unavailable." });
+    }
+    return;
+  }
+
+  if (
+    parts.length === 6 &&
+    parts[0] === "projects" &&
+    parts[2] === "archive" &&
+    parts[3] === "public" &&
+    parts[4] === "release"
+  ) {
+    const projectSegment = parts[1];
+    const versionSegment = parts[5];
+    try {
+      const projectSlugValue = decodeURIComponent(projectSegment);
+      const version = decodeURIComponent(versionSegment);
+      if (
+        !/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(projectSlugValue) ||
+        !version ||
+        /[\/\\\u0000-\u001f\u007f]/.test(version)
+      ) {
+        response.status(400).json({ error: "Invalid release archive path." });
+        return;
+      }
+      const supabase = clientFactory(env);
+      const { data: projects, error: projectError } = await supabase
+        .from("projects")
+        .select("id,name,visibility,password")
+        .in("visibility", ["public", "private"])
+        .limit(500);
+      if (projectError) throw projectError;
+      const project = (projects ?? []).find(
+        (candidate) =>
+          projectSlug(candidate.name).toLowerCase() === projectSlugValue.toLowerCase(),
+      );
+      if (!project) {
+        response.status(404).json({ error: "Release asset not found." });
+        return;
+      }
+      await serveReleaseAssetsZip(
+        request,
+        response,
+        env,
+        supabase,
+        project,
+        version,
+      );
+    } catch (error) {
+      logSafeError("Release archive request failed:", error);
+      response.status(503).json({ error: "Release archive is temporarily unavailable." });
     }
     return;
   }
