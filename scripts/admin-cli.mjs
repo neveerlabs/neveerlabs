@@ -266,8 +266,22 @@ function printJson(value) {
 function stripProjectPassword(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const stripped = { ...value };
+  const hasPassword = typeof stripped.password === "string" &&
+    stripped.password.length > 0;
   delete stripped.password;
-  return stripped;
+  return { ...stripped, has_password: hasPassword };
+}
+
+function throwProjectPasswordCommitError(error) {
+  if (
+    error &&
+    typeof error === "object" &&
+    typeof error.message === "string" &&
+    error.message.includes("Private projects need a download password")
+  ) {
+    throw new Error("Private projects need a download password");
+  }
+  throw error;
 }
 
 function redactProjectPassword(value) {
@@ -996,7 +1010,7 @@ async function handleCommit(options) {
         console.error("Could not cancel pending release cleanup; the object was not removed.");
       }
     }
-    throw error;
+    throwProjectPasswordCommitError(error);
   }
   const { data, error } = await supabase.rpc("apply_projects_commit", { p_changes: changes });
   if (error) {
@@ -1300,7 +1314,7 @@ async function main() {
       const { data, error } = await supabase.rpc("apply_projects_commit", {
         p_changes: [{ table: "projects", operation: "update", record }],
       });
-      if (error) throw error;
+      if (error) throwProjectPasswordCommitError(error);
       printJson(data);
       return;
     }

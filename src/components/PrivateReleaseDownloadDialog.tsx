@@ -45,6 +45,18 @@ async function downloadResponse(response: Response, fileName: string): Promise<v
   triggerDownload(await response.blob(), fileName);
 }
 
+async function responseErrorMessage(response: Response): Promise<string> {
+  try {
+    const body = await response.json() as { error?: unknown };
+    if (typeof body.error === "string" && body.error.length > 0) {
+      return body.error;
+    }
+  } catch {
+    return `Download failed (${response.status}).`;
+  }
+  return `Download failed (${response.status}).`;
+}
+
 export function isReleaseDownloadHref(href: string): boolean {
   try {
     const pathname = new URL(href, window.location.origin).pathname;
@@ -67,12 +79,14 @@ export function useReleaseDownload(language: Language) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const pending = useRef<PendingDownload | null>(null);
 
   const closeDialog = () => {
     pending.current = null;
     setOpen(false);
     setError(null);
+    setNotice(null);
   };
 
   const download = async (
@@ -83,6 +97,7 @@ export function useReleaseDownload(language: Language) {
   ): Promise<boolean> => {
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
       const response = await fetch(href, { signal });
       if (response.ok) {
@@ -94,7 +109,14 @@ export function useReleaseDownload(language: Language) {
         setOpen(true);
         return false;
       }
-      throw new Error(`Download failed with status ${response.status}.`);
+      throw new Error(await responseErrorMessage(response));
+    } catch (caught) {
+      setNotice(
+        caught instanceof Error && caught.name !== "TypeError"
+          ? caught.message
+          : dialogText[language].unavailable,
+      );
+      throw caught;
     } finally {
       setLoading(false);
     }
@@ -118,7 +140,7 @@ export function useReleaseDownload(language: Language) {
         setError(dialogText[language].invalid);
         return;
       }
-      setError(dialogText[language].unavailable);
+      setError(await responseErrorMessage(response));
     } catch {
       setError(dialogText[language].unavailable);
     } finally {
@@ -128,6 +150,8 @@ export function useReleaseDownload(language: Language) {
 
   return {
     download,
+    notice,
+    clearNotice: () => setNotice(null),
     dialogProps: {
       open,
       loading,

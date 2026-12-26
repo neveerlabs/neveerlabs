@@ -195,7 +195,7 @@ class FakeQuery {
   }
 }
 
-function fakeClient(rows, calls = [], loginRateLimits = new Map()) {
+function fakeClient(rows, calls = [], loginRateLimits = new Map(), rpcErrors = new Map()) {
   return {
     calls,
     async rpc(name, args) {
@@ -220,6 +220,9 @@ function fakeClient(rows, calls = [], loginRateLimits = new Map()) {
           loginRateLimits.delete(key);
           return { data: false, error: null };
         }
+      }
+      if (rpcErrors.has(name)) {
+        return { data: null, error: rpcErrors.get(name) };
       }
       return { data: null, error: null };
     },
@@ -880,6 +883,11 @@ describe("admin request security", () => {
         name: "Private Project",
         visibility: "private",
         password: "scrypt$16384$8$1$stored-salt$stored-hash",
+      }, {
+        id: "550e8400-e29b-41d4-a716-446655440001",
+        name: "Public Project",
+        visibility: "public",
+        password: null,
       }],
       project_contributors: [],
     }, calls);
@@ -936,7 +944,56 @@ describe("admin request security", () => {
       () => client,
     );
     assert.equal(projectsResponse.statusCode, 200);
-    assert.equal("password" in projectsResponse.body[0], false);
+    const privateProject = projectsResponse.body.find(
+      (project) => project.name === "Private Project",
+    );
+    const publicProject = projectsResponse.body.find(
+      (project) => project.name === "Public Project",
+    );
+    assert.equal("password" in privateProject, false);
+    assert.equal(privateProject.has_password, true);
+    assert.equal("password" in publicProject, false);
+    assert.equal(publicProject.has_password, false);
+  });
+
+  it("maps private project password SQL rejection to a clear 400", async () => {
+    const cookie = await adminSessionCookie();
+    const calls = [];
+    const rpcErrors = new Map([[
+      "apply_projects_commit",
+      { message: "Private projects need a download password" },
+    ]]);
+    const client = fakeClient({}, calls, new Map(), rpcErrors);
+    const response = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/commit",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          cookie,
+          "content-type": "application/json",
+        },
+        body: {
+          changes: [{
+            table: "projects",
+            operation: "update",
+            record: {
+              id: "550e8400-e29b-41d4-a716-446655440000",
+              name: "Private Project",
+              visibility: "private",
+            },
+          }],
+          mediaPathsToDelete: [],
+        },
+      }),
+      response,
+      env,
+      () => client,
+    );
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.body.error, "Private projects need a download password");
   });
 
   it("returns explicit client errors for malformed and oversized JSON", async () => {

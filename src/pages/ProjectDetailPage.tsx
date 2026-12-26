@@ -1568,7 +1568,6 @@ export function ProjectDetailPage({
       <section
         className="mt-4 pb-1 md:pb-3 lg:pb-0"
         onClick={(event) => {
-          if (project.visibility !== "private") return;
           if (!(event.target instanceof Element)) return;
           const anchor = event.target.closest("a");
           const href = anchor?.getAttribute("href");
@@ -1578,8 +1577,8 @@ export function ProjectDetailPage({
           void releaseDownload.download(
             href,
             releaseDownloadFileName(href),
-            true,
-          );
+            project.visibility === "private",
+          ).catch(() => undefined);
         }}
       >
         <MarkdownContent source={projectDescription(project, language)} />
@@ -1752,6 +1751,23 @@ export function ProjectDetailPage({
       onClose={() => setDialog(null)}
     />
     <PrivateReleaseDownloadDialog {...releaseDownload.dialogProps} />
+    {releaseDownload.notice && (
+      <div
+        aria-live="polite"
+        className="fixed bottom-2 right-2 z-[110] flex max-w-[calc(100vw-1rem)] items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-2 text-sm text-red-700 shadow-md sm:bottom-4 sm:right-4"
+        role="alert"
+      >
+        <span>{releaseDownload.notice}</span>
+        <button
+          aria-label={language === "en" ? "Close" : "关闭"}
+          className="shrink-0 text-red-700"
+          onClick={releaseDownload.clearNotice}
+          type="button"
+        >
+          <X aria-hidden="true" size={16} />
+        </button>
+      </div>
+    )}
     </>
   );
 }

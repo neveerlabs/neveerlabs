@@ -32,11 +32,12 @@ export interface AdminRequest extends AsyncIterable<Uint8Array> {
   body?: unknown;
 }
 
-function stripProjectPassword(value: unknown): unknown {
+function projectRowForAdmin(value: unknown): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  const stripped = { ...(value as Record<string, unknown>) };
-  delete stripped.password;
-  return stripped;
+  const row = { ...(value as Record<string, unknown>) };
+  const hasPassword = typeof row.password === "string" && row.password.length > 0;
+  delete row.password;
+  return { ...row, has_password: hasPassword };
 }
 
 function redactProjectPasswords(value: unknown): unknown {
@@ -56,6 +57,7 @@ async function normalizeProjectChanges(changes: unknown[]): Promise<unknown[]> {
     if (changeRecord.table !== "projects" || changeRecord.operation === "delete") {
       return change;
     }
+
     const record = changeRecord.record;
     if (!record || typeof record !== "object" || Array.isArray(record)) return change;
 
@@ -92,6 +94,13 @@ async function normalizeProjectChanges(changes: unknown[]): Promise<unknown[]> {
     }
     return { ...changeRecord, record: project };
   }));
+}
+
+function isPrivatePasswordCommitError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const message = (error as { message?: unknown }).message;
+  return typeof message === "string" &&
+    message.includes("Private projects need a download password");
 }
 
 export interface AdminResponse {
@@ -624,7 +633,7 @@ async function getAllRows(
     if (error) throw error;
     rows.push(...(data ?? []));
     if (!data || data.length < pageSize) {
-      return table === "projects" ? rows.map(stripProjectPassword) : rows;
+      return table === "projects" ? rows.map(projectRowForAdmin) : rows;
     }
   }
 }
@@ -1503,6 +1512,12 @@ export async function handleAdminRequest(
       });
       if (error) {
         await skipNewCleanupRequests(supabase, newlyQueued);
+        if (isPrivatePasswordCommitError(error)) {
+          throw new RequestBodyError(
+            "Private projects need a download password",
+            400,
+          );
+        }
         respond(response, 422, { error: "The commit data was rejected." });
         return;
       }

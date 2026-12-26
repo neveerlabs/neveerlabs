@@ -216,6 +216,28 @@ const safeHtmlSchema: SanitizeSchema = {
   tagNames: [...(defaultSchema.tagNames ?? []), "figcaption", "figure", "video"],
 };
 
+function safeMarkdownUrl(url: string): string {
+  const normalized = url.trim();
+  if (normalized.startsWith("/") && !normalized.startsWith("//")) {
+    return normalized;
+  }
+  try {
+    const protocol = new URL(normalized, "http://localhost").protocol;
+    return [
+      "http:",
+      "https:",
+      "irc:",
+      "ircs:",
+      "mailto:",
+      "xmpp:",
+    ].includes(protocol)
+      ? normalized
+      : "";
+  } catch {
+    return "";
+  }
+}
+
 function MarkdownMedia({
   alt,
   height,
@@ -605,6 +627,7 @@ export function MarkdownContent({
           rehypeMarkLinkedImages,
         ]}
         remarkPlugins={[remarkGfm]}
+        urlTransform={safeMarkdownUrl}
       >
         {source}
       </ReactMarkdown>

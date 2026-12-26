@@ -319,6 +319,19 @@ begin
           nullif(record_data ->> 'footer_pin_order', '')::smallint
         );
       else
+        if record_data ->> 'visibility' = 'private'
+          and (
+            not record_data ? 'password'
+            or nullif(record_data ->> 'password', '') is null
+          )
+          and (
+            select password
+            from public.projects
+            where id = target_id
+          ) is null then
+          raise exception 'Private projects need a download password';
+        end if;
+
         update public.projects as current_project
         set
           name = btrim(record_data ->> 'name'),

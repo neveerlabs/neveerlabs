@@ -54,8 +54,10 @@ import "./AdminPage.css";
 type TableName = "projects" | "project_changelogs" | "contributors";
 type SectionName = "projects" | "changelogs" | "contributors" | "media" | "blog";
 type Operation = "insert" | "update" | "delete";
-type ProjectRow = Omit<Project, "changelogs">;
-type ProjectDraft = Omit<ProjectRow, "id"> & {
+type ProjectRow = Omit<Project, "changelogs"> & {
+  has_password?: boolean;
+};
+type ProjectDraft = Omit<ProjectRow, "id" | "has_password"> & {
   id?: string;
   password?: string | null;
 };
@@ -689,16 +691,19 @@ function referenceFromInput(
 }
 
 function projectDraft(record?: ProjectRow): ProjectDraft {
-  return record
-    ? {
-        ...record,
+  if (record) {
+    const projectRecord = { ...record };
+    delete projectRecord.has_password;
+    return {
+        ...projectRecord,
         description: { ...record.description },
         framework: record.framework,
         keyword: record.keyword,
         contributors: record.contributors,
         media: [...(record.media ?? [])],
-      }
-    : {
+      };
+  }
+  return {
         id: createUuid(),
         name: "",
         visibility: "private",
@@ -5386,7 +5391,11 @@ export function AdminPage() {
       ) {
         const projectId = change.id ?? (change.record as ProjectDraft).id;
         const previousProject = projects.find((project) => project.id === projectId);
-        if (previousProject?.visibility !== "private") return true;
+        if (
+          previousProject?.visibility !== "private" ||
+          (previousProject.visibility === "private" &&
+            previousProject.has_password === false)
+        ) return true;
       }
       if (
         change.table === "projects" &&
@@ -5414,14 +5423,29 @@ export function AdminPage() {
       return !change.record.project_id || !change.record.title.trim() || !change.record.version.trim();
     });
     if (invalidChange) {
+      const invalidProjectRecord = invalidChange.table === "projects"
+        ? invalidChange.record as ProjectDraft
+        : null;
+      const invalidPreviousProject = invalidProjectRecord
+        ? projects.find((project) =>
+            project.id === (invalidChange.id ?? invalidProjectRecord.id),
+          )
+        : undefined;
+      const missingPrivateUpdatePassword = Boolean(
+        invalidProjectRecord &&
+          invalidChange.operation === "update" &&
+          invalidProjectRecord.visibility === "private" &&
+          invalidProjectRecord.password === undefined &&
+          (
+            invalidPreviousProject?.visibility !== "private" ||
+            (
+              invalidPreviousProject?.visibility === "private" &&
+              invalidPreviousProject.has_password === false
+            )
+          ),
+      );
       setError(invalidChange.table === "projects"
-        ? invalidChange.operation === "update" &&
-          (invalidChange.record as ProjectDraft).visibility === "private" &&
-          (invalidChange.record as ProjectDraft).password === undefined &&
-          projects.find((project) =>
-            project.id === (invalidChange.id ??
-              (invalidChange.record as ProjectDraft).id),
-          )?.visibility !== "private"
+        ? missingPrivateUpdatePassword
           ? "Private projects need a download password"
           : invalidChange.operation === "insert" &&
           (invalidChange.record as ProjectDraft).visibility === "private" &&
