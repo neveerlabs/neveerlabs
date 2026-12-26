@@ -43,7 +43,7 @@ const privacyCopy: Record<
 > = {
   en: {
     title: "Privacy Policy",
-    updated: "Last updated: December 14, 2026",
+    updated: "Last updated: December 26, 2026",
     summaryTitle: "At a Glance",
     summary: [
       "You can browse public Neverlabs content without an account.",
@@ -59,7 +59,7 @@ const privacyCopy: Record<
         id: "overview",
         title: "Overview & Scope",
         paragraphs: [
-          "Neverlabs is an independent software lab and personal portfolio operated from Indonesia. This policy explains how information is handled when you use the Neverlabs website, browse project showcases, read the blog, or access publicly available release assets managed by Neverlabs.",
+          "Neverlabs is an independent software lab and personal portfolio. This policy explains how information is handled when you use the Neverlabs website, browse project showcases, read the blog, or access publicly available release assets managed by Neverlabs.",
           "This policy does not cover external websites or services linked from Neverlabs. Their own privacy terms apply when you visit them.",
         ],
       },
@@ -82,18 +82,18 @@ const privacyCopy: Record<
         id: "cookies-storage",
         title: "Cookies & Local Browser Storage",
         paragraphs: [
-          "Neverlabs does not use tracking or marketing cookies. The site uses browser storage only for functional purposes: localStorage remembers your language preference, while sessionStorage may hold temporary admin interface state and an in-progress blog draft in that browser tab.",
-          "The administrator sign-in uses a session cookie restricted to the admin API. It is HttpOnly and SameSite=Strict; it is used internally to authenticate site administration, not to track public visitors.",
+          "Neverlabs does not use tracking or marketing cookies. The site uses browser storage only for functional purposes: localStorage remembers your language preference, while sessionStorage may hold temporary interface state and an in-progress draft in that browser tab.",
+          "Some functional cookies may be used to maintain authenticated sessions for site staff. These cookies are used only to verify staff identity and are not used to track public visitors.",
         ],
         bullets: [
-          "You can clear browser storage through your browser settings. Doing so may reset the saved language or remove an unsaved admin draft.",
+          "You can clear browser storage through your browser settings. Doing so may reset the saved language or remove an unsaved draft.",
         ],
       },
       {
         id: "infrastructure",
         title: "Infrastructure & Third-Party Services",
         paragraphs: [
-          "Neverlabs is hosted and operated using Vercel for website hosting and serverless functions, and Supabase for the database and storage of media and public release files.",
+          "Neverlabs uses third-party infrastructure and service providers to host the website, deliver content, and support its operation.",
           "These providers process network requests and associated technical information as needed to provide, secure, and maintain their services, under their respective terms and privacy practices. Their processing is separate from advertising or analytics tracking by Neverlabs.",
         ],
       },
@@ -124,7 +124,7 @@ const privacyCopy: Record<
   },
   zh: {
     title: "隐私政策",
-    updated: "最后更新：2026年12月14日",
+    updated: "最后更新：2026年12月26日",
     summaryTitle: "摘要",
     summary: [
       "浏览 Neverlabs 的公开内容无需注册账户。",
@@ -140,7 +140,7 @@ const privacyCopy: Record<
         id: "overview",
         title: "概述与适用范围",
         paragraphs: [
-          "Neverlabs 是一个从印度尼西亚运营的独立软件实验室与个人作品集。本政策说明您使用 Neverlabs 网站、浏览项目展示、阅读博客或访问由 Neverlabs 管理的公开发行文件时，相关信息如何处理。",
+          "Neverlabs 是一个独立软件实验室与个人作品集。本政策说明您使用 Neverlabs 网站、浏览项目展示、阅读博客或访问由 Neverlabs 管理的公开发行文件时，相关信息如何处理。",
           "本政策不适用于 Neverlabs 链接到的外部网站或服务。访问这些网站时，应以其各自的隐私条款为准。",
         ],
       },
@@ -163,18 +163,18 @@ const privacyCopy: Record<
         id: "cookies-storage",
         title: "Cookie 与本地存储",
         paragraphs: [
-          "Neverlabs 不使用追踪或营销 Cookie。网站仅为功能用途使用浏览器存储：localStorage 会记住您的语言偏好；sessionStorage 可能在当前浏览器标签页中暂存管理员界面状态和未完成的博客草稿。",
-          "管理员登录使用一个仅限管理员 API 路径的会话 Cookie。该 Cookie 设有 HttpOnly 和 SameSite=Strict 属性，仅用于网站管理身份验证，不用于追踪公众访客。",
+          "Neverlabs 不使用追踪或营销 Cookie。网站仅为功能用途使用浏览器存储：localStorage 会记住您的语言偏好；sessionStorage 可能在当前浏览器标签页中暂存临时界面状态和未完成的草稿。",
+          "某些功能性 Cookie 可能用于维持网站工作人员的身份验证会话。这些 Cookie 仅用于验证工作人员身份，不用于追踪公众访客。",
         ],
         bullets: [
-          "您可以在浏览器设置中清除浏览器存储。清除后，已保存的语言偏好可能会重置，未保存的管理员草稿也可能丢失。",
+          "您可以在浏览器设置中清除浏览器存储。清除后，已保存的语言偏好可能会重置，未保存的草稿也可能丢失。",
         ],
       },
       {
         id: "infrastructure",
         title: "基础设施与第三方服务",
         paragraphs: [
-          "Neverlabs 使用 Vercel 托管网站并运行无服务器函数，使用 Supabase 提供数据库以及存储媒体文件和公开发行文件。",
+          "Neverlabs 使用第三方基础设施和服务提供商来托管网站、传送内容并支持网站运行。",
           "这些服务商会根据各自的条款与隐私实践，在提供、保护和维护服务所需的范围内处理网络请求及相关技术信息。此类处理不同于 Neverlabs 的广告或分析追踪。",
         ],
       },

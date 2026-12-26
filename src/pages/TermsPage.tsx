@@ -43,7 +43,7 @@ const termsCopy: Record<
 > = {
   en: {
     title: "Terms of Service",
-    updated: "Last updated: December 14, 2026",
+    updated: "Last updated: December 26, 2026",
     summaryTitle: "Key Terms",
     summary: [
       "Use the site and public releases responsibly and lawfully.",
@@ -59,7 +59,7 @@ const termsCopy: Record<
         id: "acceptance-scope",
         title: "Acceptance & Scope",
         paragraphs: [
-          "These Terms apply when you access the Neverlabs website, read its blog, browse project showcases, or download public release assets managed by Neverlabs from Indonesia. Neverlabs is an independent software lab and personal portfolio.",
+          "These Terms apply when you access the Neverlabs website, read its blog, browse project showcases, or download public release assets managed by Neverlabs. Neverlabs is an independent software lab and personal portfolio.",
           "By using these services, you agree to these Terms. If you do not agree, stop using the site and its downloads.",
         ],
       },
@@ -83,7 +83,7 @@ const termsCopy: Record<
         ],
         bullets: [
           "Do not perform excessive automated scraping or abuse site APIs, request limits, or rate-limit protections.",
-          "Do not attempt to access the /admin/ route or administrative functions without authorization, or interfere with the site's security controls.",
+          "Do not attempt to access administrative areas or functions without authorization, or interfere with the site's security controls.",
           "Do not redistribute Neverlabs releases while falsely claiming ownership, authorship, or endorsement.",
         ],
       },
@@ -122,7 +122,7 @@ const termsCopy: Record<
   },
   zh: {
     title: "服务条款",
-    updated: "最后更新：2026年12月14日",
+    updated: "最后更新：2026年12月26日",
     summaryTitle: "主要条款",
     summary: [
       "请以负责任且合法的方式使用网站和公开发行文件。",
@@ -138,7 +138,7 @@ const termsCopy: Record<
         id: "acceptance-scope",
         title: "接受条款与适用范围",
         paragraphs: [
-          "当您访问 Neverlabs 网站、阅读博客、浏览项目展示，或下载由 Neverlabs 从印度尼西亚管理的公开发行文件时，本条款即适用。Neverlabs 是一个独立软件实验室与个人作品集。",
+          "当您访问 Neverlabs 网站、阅读博客、浏览项目展示，或下载由 Neverlabs 管理的公开发行文件时，本条款即适用。Neverlabs 是一个独立软件实验室与个人作品集。",
           "使用这些服务即表示您同意本条款。如不同意，请停止使用本网站及其下载内容。",
         ],
       },
@@ -162,7 +162,7 @@ const termsCopy: Record<
         ],
         bullets: [
           "不得进行过度的自动化抓取，也不得滥用网站 API、请求限制或速率限制防护。",
-          "未经授权，不得尝试访问 /admin/ 路径或管理功能，也不得干扰网站安全控制。",
+          "未经授权，不得尝试访问管理区域或管理功能，也不得干扰网站安全控制。",
           "不得在重新分发 Neverlabs 发行内容时虚假声称拥有其所有权、作者身份或官方背书。",
         ],
       },
