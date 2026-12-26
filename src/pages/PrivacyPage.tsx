@@ -43,7 +43,7 @@ const privacyCopy: Record<
 > = {
   en: {
     title: "Privacy Policy",
-    updated: "Last updated: December 26, 2026",
+    updated: "Last updated: December 27, 2026",
     summaryTitle: "At a Glance",
     summary: [
       "You can browse public Neverlabs content without an account.",
@@ -83,7 +83,7 @@ const privacyCopy: Record<
         title: "Cookies & Local Browser Storage",
         paragraphs: [
           "Neverlabs does not use tracking or marketing cookies. The site uses browser storage only for functional purposes: localStorage remembers your language preference, while sessionStorage may hold temporary interface state and an in-progress draft in that browser tab.",
-          "Some functional cookies may be used to maintain authenticated sessions for site staff. These cookies are used only to verify staff identity and are not used to track public visitors.",
+          "Some functional cookies may be used to maintain authenticated sessions for site staff. A short-lived functional cookie may also be used to remember a successful password verification for downloading private project release assets for about one minute. These cookies are used only for those functions and are not used to track public visitors.",
         ],
         bullets: [
           "You can clear browser storage through your browser settings. Doing so may reset the saved language or remove an unsaved draft.",
@@ -124,7 +124,7 @@ const privacyCopy: Record<
   },
   zh: {
     title: "隐私政策",
-    updated: "最后更新：2026年12月26日",
+    updated: "最后更新：2026年12月27日",
     summaryTitle: "摘要",
     summary: [
       "浏览 Neverlabs 的公开内容无需注册账户。",
@@ -164,7 +164,7 @@ const privacyCopy: Record<
         title: "Cookie 与本地存储",
         paragraphs: [
           "Neverlabs 不使用追踪或营销 Cookie。网站仅为功能用途使用浏览器存储：localStorage 会记住您的语言偏好；sessionStorage 可能在当前浏览器标签页中暂存临时界面状态和未完成的草稿。",
-          "某些功能性 Cookie 可能用于维持网站工作人员的身份验证会话。这些 Cookie 仅用于验证工作人员身份，不用于追踪公众访客。",
+          "某些功能性 Cookie 可能用于维持网站工作人员的身份验证会话。网站还可能使用短期功能性 Cookie，在约一分钟内记住私有项目发行文件的密码验证结果。这些 Cookie 仅用于上述功能，不用于追踪公众访客。",
         ],
         bullets: [
           "您可以在浏览器设置中清除浏览器存储。清除后，已保存的语言偏好可能会重置，未保存的草稿也可能丢失。",

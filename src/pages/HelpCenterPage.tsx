@@ -193,6 +193,21 @@ const faqData: Record<Language, FaqItem[]> = {
         "Not necessarily. Whether a project is open source depends on the license stated by that project or its related repository. Check the project's own repository and release notes before using or redistributing its code or files.",
     },
     {
+      id: "private-release-downloads",
+      category: "projects",
+      question: "Why is a password required to download some release assets?",
+      answer:
+        "Some Neverlabs projects are marked private even though they are shown in the project showcase. For those projects, downloading release assets requires the project's download password. When you choose an asset, a password prompt appears first; after a correct password, a short browser session of about one minute lets you download other assets from the same project without entering it again. Opening a download link directly without a valid password or active session will not start a download. If you need access or believe the password is missing, contact Neverlabs using the details below.",
+      link: "email",
+    },
+    {
+      id: "download-all-release-assets",
+      category: "projects",
+      question: "Can I download all assets of a release at once?",
+      answer:
+        "Yes. For projects that provide release assets, using the release download path without a file name, such as /archive/projects/{project}/releases/latest/download/, packages all assets of that release into a single ZIP file. Replace latest with a specific version to download another release. For private projects, the same password prompt and short session apply before the ZIP is prepared.",
+    },
+    {
       id: "language-switch",
       category: "blog",
       question: "How do I switch the site between English and Chinese?",
@@ -260,6 +275,21 @@ const faqData: Record<Language, FaqItem[]> = {
       question: "Neverlabs 展示的所有项目都是开源的吗？",
       answer:
         "不一定。项目是否开源取决于该项目或相关代码仓库声明的许可协议。使用或重新分发代码与文件前，请查看项目自己的仓库和发行说明。",
+    },
+    {
+      id: "private-release-downloads",
+      category: "projects",
+      question: "为什么下载某些发行文件需要密码？",
+      answer:
+        "有些 Neverlabs 项目虽然会展示在项目作品集里，但仍被标记为私有。对于这些项目，下载发行文件需要项目的下载密码。选择资源时会先显示密码提示；密码正确后，约一分钟的短期浏览器会话可让您在同一项目中下载其他资源，而无需再次输入密码。若没有有效密码或活动会话，直接打开下载链接不会开始下载。如需访问或认为密码缺失，请通过下方联系方式联系 Neverlabs。",
+      link: "email",
+    },
+    {
+      id: "download-all-release-assets",
+      category: "projects",
+      question: "可以一次下载发行版本的所有资源吗？",
+      answer:
+        "可以。对于提供发行资源的项目，可使用不带文件名的发行下载路径，例如 /archive/projects/{project}/releases/latest/download/，将该版本的所有资源打包为一个 ZIP 文件。将 latest 替换为具体版本即可下载其他发行版本。对于私有项目，ZIP 准备前同样需要密码提示和短期会话。",
     },
     {
       id: "language-switch",

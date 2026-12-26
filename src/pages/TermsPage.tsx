@@ -43,7 +43,7 @@ const termsCopy: Record<
 > = {
   en: {
     title: "Terms of Service",
-    updated: "Last updated: December 26, 2026",
+    updated: "Last updated: December 27, 2026",
     summaryTitle: "Key Terms",
     summary: [
       "Use the site and public releases responsibly and lawfully.",
@@ -84,6 +84,7 @@ const termsCopy: Record<
         bullets: [
           "Do not perform excessive automated scraping or abuse site APIs, request limits, or rate-limit protections.",
           "Do not attempt to access administrative areas or functions without authorization, or interfere with the site's security controls.",
+          "Do not attempt to bypass, share, or circumvent access controls that protect private project release downloads.",
           "Do not redistribute Neverlabs releases while falsely claiming ownership, authorship, or endorsement.",
         ],
       },
@@ -122,7 +123,7 @@ const termsCopy: Record<
   },
   zh: {
     title: "服务条款",
-    updated: "最后更新：2026年12月26日",
+    updated: "最后更新：2026年12月27日",
     summaryTitle: "主要条款",
     summary: [
       "请以负责任且合法的方式使用网站和公开发行文件。",
@@ -163,6 +164,7 @@ const termsCopy: Record<
         bullets: [
           "不得进行过度的自动化抓取，也不得滥用网站 API、请求限制或速率限制防护。",
           "未经授权，不得尝试访问管理区域或管理功能，也不得干扰网站安全控制。",
+          "不得尝试绕过、分享或规避保护私有项目发行文件下载的访问控制。",
           "不得在重新分发 Neverlabs 发行内容时虚假声称拥有其所有权、作者身份或官方背书。",
         ],
       },
