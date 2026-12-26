@@ -12,7 +12,7 @@ const vite = await createServer({
 
 after(async () => vite.close());
 
-const [admin, blog, security, projects, projectPreview, archive, adminApi, databaseActivity] = await Promise.all([
+const [admin, blog, security, projects, projectPreview, archive, adminApi, databaseActivity, projectSlug] = await Promise.all([
   vite.ssrLoadModule("/src/server/admin-handler.ts"),
   vite.ssrLoadModule("/src/server/blog-handler.ts"),
   vite.ssrLoadModule("/src/server/security.ts"),
@@ -21,6 +21,7 @@ const [admin, blog, security, projects, projectPreview, archive, adminApi, datab
   vite.ssrLoadModule("/src/server/archive-handler.ts"),
   vite.ssrLoadModule("/api/admin-handler.ts"),
   vite.ssrLoadModule("/src/server/database-activity.ts"),
+  vite.ssrLoadModule("/src/utils/projectSlug.ts"),
 ]);
 
 function responseMock() {
@@ -114,11 +115,18 @@ class FakeQuery {
     return this;
   }
 
-  order() {
+  order(column, options = {}) {
+    this.sort = {
+      column,
+      ascending: options.ascending !== false,
+    };
+    this.calls.push({ table: this.table, method: "order", column, options });
     return this;
   }
 
-  limit() {
+  limit(count) {
+    this.limitCount = count;
+    this.calls.push({ table: this.table, method: "limit", count });
     return this;
   }
 
@@ -145,7 +153,16 @@ class FakeQuery {
           }).filter(([, value]) => value !== undefined))];
     }
 
-    const rows = this.rows.filter((row) => this.filters.every((filter) => filter(row)));
+    let rows = this.rows.filter((row) => this.filters.every((filter) => filter(row)));
+    if (this.sort) {
+      rows = [...rows].sort((left, right) => {
+        const comparison = String(left[this.sort.column] ?? "").localeCompare(
+          String(right[this.sort.column] ?? ""),
+        );
+        return this.sort.ascending ? comparison : -comparison;
+      });
+    }
+    if (this.limitCount !== undefined) rows = rows.slice(0, this.limitCount);
     if (this.operation === "update") {
       rows.forEach((row) => Object.assign(row, this.payload));
       this.operation = "select";
@@ -1418,6 +1435,117 @@ describe("public data and validation boundaries", () => {
       );
       assert.equal(traversalResponse.statusCode, 400);
       assert.equal(clientCreated, false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("supports the new and legacy release paths and resolves latest", async () => {
+    const client = fakeClient({
+      projects: [{
+        id: "public-project-id",
+        name: "Public Project",
+        visibility: "public",
+      }],
+      project_changelogs: [{
+        project_id: "public-project-id",
+        version: "v1.0",
+        released_at: "2026-01-01T00:00:00Z",
+        assets: [{
+          name: "v1.zip",
+          url: "https://cdn.example/v1.zip",
+          contentType: "application/zip",
+        }],
+      }, {
+        project_id: "public-project-id",
+        version: "v2.0",
+        released_at: "2026-02-01T00:00:00Z",
+        assets: [{
+          name: "shared.zip",
+          url: "https://cdn.example/v2-shared.zip",
+          contentType: "application/zip",
+        }],
+      }, {
+        project_id: "public-project-id",
+        version: "v3.0",
+        released_at: "2026-03-01T00:00:00Z",
+        assets: [{
+          name: "shared.zip",
+          url: "https://cdn.example/v3-shared.zip",
+          contentType: "application/zip",
+        }],
+      }],
+    });
+    const originalFetch = globalThis.fetch;
+    const fetchedUrls = [];
+    globalThis.fetch = async (input) => {
+      fetchedUrls.push(String(input));
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+    };
+
+    try {
+      assert.equal(
+        projectSlug.releaseAssetPath("Public Project", "v1.0", "v1.zip"),
+        "/archive/projects/Public-Project/releases/v1.0/download/v1.zip",
+      );
+
+      const newPathResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/public-project/releases/v1.0/download/v1.zip",
+          headers: { host: "localhost" },
+        }),
+        newPathResponse,
+        env,
+        () => client,
+      );
+      assert.equal(newPathResponse.statusCode, 200);
+
+      const legacyPathResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/projects/public-project/archive/public/release/v1.0/v1.zip",
+          headers: { host: "localhost" },
+        }),
+        legacyPathResponse,
+        env,
+        () => client,
+      );
+      assert.equal(legacyPathResponse.statusCode, 200);
+
+      const latestResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/public-project/releases/latest/download/shared.zip",
+          headers: { host: "localhost" },
+        }),
+        latestResponse,
+        env,
+        () => client,
+      );
+      assert.equal(latestResponse.statusCode, 200);
+      assert.deepEqual(fetchedUrls, [
+        "https://cdn.example/v1.zip",
+        "https://cdn.example/v1.zip",
+        "https://cdn.example/v3-shared.zip",
+      ]);
+
+      const missingLatestAssetResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/public-project/releases/latest/download/missing.zip",
+          headers: { host: "localhost" },
+        }),
+        missingLatestAssetResponse,
+        env,
+        () => client,
+      );
+      assert.equal(missingLatestAssetResponse.statusCode, 404);
+      assert.equal(missingLatestAssetResponse.body.error, "Release asset not found.");
     } finally {
       globalThis.fetch = originalFetch;
     }

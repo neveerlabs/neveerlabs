@@ -24,6 +24,35 @@ interface ArchiveResponse {
   json(body: unknown): ArchiveResponse;
 }
 
+type ReleaseAsset = {
+  name: string;
+  url: string;
+  contentType?: string | null;
+};
+
+async function findReleaseAsset(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  projectId: string,
+  version: string,
+  fileName: string,
+): Promise<ReleaseAsset | undefined> {
+  let query = supabase
+    .from("project_changelogs")
+    .select("assets")
+    .eq("project_id", projectId);
+  if (version === "latest") {
+    query = query.order("released_at", { ascending: false }).limit(1);
+  } else {
+    query = query.eq("version", version);
+  }
+  const { data: release, error } = await query.maybeSingle();
+  if (error) throw error;
+  return (release?.assets ?? []).find(
+    (item: { name?: unknown }) =>
+      typeof item.name === "string" && item.name === fileName,
+  ) as ReleaseAsset | undefined;
+}
+
 function header(request: ArchiveRequest, name: string): string {
   const value = request.headers[name.toLowerCase()];
   if (Array.isArray(value)) return value.length === 1 ? value[0] ?? "" : "";
@@ -123,6 +152,25 @@ export async function handleReleaseArchiveRequest(
     `http://${header(request, "host") || "localhost"}`,
   );
   const parts = url.pathname.split("/").filter(Boolean);
+  if (
+    parts.length === 7 &&
+    parts[0] === "archive" &&
+    parts[1] === "projects" &&
+    parts[3] === "releases" &&
+    parts[5] === "download"
+  ) {
+    parts.splice(
+      0,
+      parts.length,
+      "projects",
+      parts[2],
+      "archive",
+      "public",
+      "release",
+      parts[4],
+      parts[6],
+    );
+  }
   if (
     parts.length === 8 &&
     parts[0] === "api" &&
@@ -308,17 +356,7 @@ export async function handleReleaseArchiveRequest(
         response.status(404).json({ error: "Release asset not found." });
         return;
       }
-      const { data: release, error: releaseError } = await supabase
-        .from("project_changelogs")
-        .select("assets")
-        .eq("project_id", project.id)
-        .eq("version", version)
-        .maybeSingle();
-      if (releaseError) throw releaseError;
-      const asset = (release?.assets ?? []).find(
-        (item: { name?: unknown }) =>
-          typeof item.name === "string" && item.name === fileName,
-      ) as { name: string; url: string; contentType?: string | null } | undefined;
+      const asset = await findReleaseAsset(supabase, project.id, version, fileName);
       if (!asset?.url) {
         response.status(404).json({ error: "Release asset not found." });
         return;
@@ -418,17 +456,7 @@ export async function handleReleaseArchiveRequest(
       return;
     }
 
-    const { data: release, error: releaseError } = await supabase
-      .from("project_changelogs")
-      .select("assets")
-      .eq("project_id", project.id)
-      .eq("version", version)
-      .maybeSingle();
-    if (releaseError) throw releaseError;
-    const asset = (release?.assets ?? []).find(
-      (item: { name?: unknown }) =>
-        typeof item.name === "string" && item.name === fileName,
-    ) as { name: string; url: string; contentType?: string | null } | undefined;
+    const asset = await findReleaseAsset(supabase, project.id, version, fileName);
     if (!asset?.url) {
       response.status(404).json({ error: "Release asset not found." });
       return;

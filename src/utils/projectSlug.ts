@@ -17,7 +17,7 @@ export function releaseAssetPath(
   version: string,
   fileName: string,
 ): string {
-  return `/projects/${encodeURIComponent(projectSlug(projectName))}/archive/public/release/${releaseVersionPath(version)}/${encodeURIComponent(fileName)}`;
+  return `/archive/projects/${encodeURIComponent(projectSlug(projectName))}/releases/${releaseVersionPath(version)}/download/${encodeURIComponent(fileName)}`;
 }
 
 export function projectMediaPath(projectName: string, mediaUrl: string): string {
