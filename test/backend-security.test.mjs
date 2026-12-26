@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { after, describe, it } from "node:test";
 import { createServer } from "vite";
 
@@ -12,7 +13,7 @@ const vite = await createServer({
 
 after(async () => vite.close());
 
-const [admin, blog, security, projects, projectPreview, archive, adminApi, databaseActivity, projectSlug] = await Promise.all([
+const [admin, blog, security, projects, projectPreview, archive, adminApi, databaseActivity, projectSlug, projectPassword] = await Promise.all([
   vite.ssrLoadModule("/src/server/admin-handler.ts"),
   vite.ssrLoadModule("/src/server/blog-handler.ts"),
   vite.ssrLoadModule("/src/server/security.ts"),
@@ -22,6 +23,7 @@ const [admin, blog, security, projects, projectPreview, archive, adminApi, datab
   vite.ssrLoadModule("/api/admin-handler.ts"),
   vite.ssrLoadModule("/src/server/database-activity.ts"),
   vite.ssrLoadModule("/src/utils/projectSlug.ts"),
+  vite.ssrLoadModule("/src/server/project-password-core.mjs"),
 ]);
 
 function responseMock() {
@@ -197,6 +199,7 @@ function fakeClient(rows, calls = [], loginRateLimits = new Map()) {
   return {
     calls,
     async rpc(name, args) {
+      calls.push({ method: "rpc", name, args });
       if (name === "admin_login_rate_limit") {
         const key = args.p_client_key_hash;
         const operation = args.p_operation;
@@ -868,6 +871,74 @@ describe("admin request security", () => {
     }), true);
   });
 
+  it("hashes project download passwords before commit and strips them from admin responses", async () => {
+    const cookie = await adminSessionCookie();
+    const calls = [];
+    const client = fakeClient({
+      projects: [{
+        id: "550e8400-e29b-41d4-a716-446655440000",
+        name: "Private Project",
+        visibility: "private",
+        password: "scrypt$16384$8$1$stored-salt$stored-hash",
+      }],
+      project_contributors: [],
+    }, calls);
+    const commitResponse = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/commit",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          cookie,
+          "content-type": "application/json",
+        },
+        body: {
+          changes: [{
+            table: "projects",
+            operation: "insert",
+            record: {
+              id: "550e8400-e29b-41d4-a716-446655440000",
+              name: "Private Project",
+              visibility: "private",
+              password: "secret",
+            },
+          }],
+          mediaPathsToDelete: [],
+        },
+      }),
+      commitResponse,
+      env,
+      () => client,
+    );
+    assert.equal(commitResponse.statusCode, 200);
+    const rpcCall = calls.find((call) =>
+      call.method === "rpc" && call.name === "apply_projects_commit",
+    );
+    const storedPassword = rpcCall.args.p_changes[0].record.password;
+    assert.equal(storedPassword.startsWith("scrypt$16384$8$1$"), true);
+    assert.equal(storedPassword === "secret", false);
+
+    const projectsResponse = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "GET",
+        url: "/api/admin/projects",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          cookie,
+        },
+      }),
+      projectsResponse,
+      env,
+      () => client,
+    );
+    assert.equal(projectsResponse.statusCode, 200);
+    assert.equal("password" in projectsResponse.body[0], false);
+  });
+
   it("returns explicit client errors for malformed and oversized JSON", async () => {
     await assert.rejects(
       admin.readJsonBody(requestMock({ body: "{" })),
@@ -1410,8 +1481,8 @@ describe("public data and validation boundaries", () => {
         env,
         () => client,
       );
-      assert.equal(privateReleaseResponse.statusCode, 404);
-      assert.equal(privateReleaseResponse.headers["cache-control"], "no-store");
+      assert.equal(privateReleaseResponse.statusCode, 403);
+      assert.equal(privateReleaseResponse.headers["cache-control"], "private, no-store");
       assert.deepEqual(fetchedUrls, [
         "https://cdn.example/cover.png",
         "https://cdn.example/gallery.webp",
@@ -1435,6 +1506,218 @@ describe("public data and validation boundaries", () => {
       );
       assert.equal(traversalResponse.statusCode, 400);
       assert.equal(clientCreated, false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("requires private release passwords and accepts a 60-second session", async () => {
+    const hash = await projectPassword.hashProjectPassword("secret");
+    assert.equal(hash.startsWith("scrypt$16384$8$1$"), true);
+    assert.equal(hash === "secret", false);
+    assert.equal(await projectPassword.verifyProjectPassword("secret", hash), true);
+    assert.equal(await projectPassword.verifyProjectPassword("wrong", hash), false);
+
+    const client = fakeClient({
+      projects: [{
+        id: "public-project-id",
+        name: "Public Project",
+        visibility: "public",
+      }, {
+        id: "private-project-id",
+        name: "Private Project",
+        visibility: "private",
+        password: hash,
+      }, {
+        id: "unconfigured-project-id",
+        name: "Unconfigured Project",
+        visibility: "private",
+        password: null,
+      }],
+      project_changelogs: [{
+        project_id: "private-project-id",
+        version: "v1.0",
+        released_at: "2026-01-01T00:00:00Z",
+        assets: [{
+          name: "private.zip",
+          url: "https://cdn.example/private.zip",
+          contentType: "application/zip",
+        }],
+      }, {
+        project_id: "private-project-id",
+        version: "v2.0",
+        released_at: "2026-02-01T00:00:00Z",
+        assets: [{
+          name: "latest.zip",
+          url: "https://cdn.example/latest.zip",
+          contentType: "application/zip",
+        }],
+      }, {
+        project_id: "public-project-id",
+        version: "v1.0",
+        released_at: "2026-01-01T00:00:00Z",
+        assets: [{
+          name: "public.zip",
+          url: "https://cdn.example/public.zip",
+          contentType: "application/zip",
+        }],
+      }],
+    });
+    const originalFetch = globalThis.fetch;
+    const fetchedUrls = [];
+    globalThis.fetch = async (input) => {
+      fetchedUrls.push(String(input));
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+    };
+
+    try {
+      const publicResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/public-project/releases/v1.0/download/public.zip",
+          headers: { host: "localhost" },
+        }),
+        publicResponse,
+        env,
+        () => client,
+      );
+      assert.equal(publicResponse.statusCode, 200);
+
+      const missingPasswordResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/releases/v1.0/download/private.zip",
+          headers: { host: "localhost" },
+        }),
+        missingPasswordResponse,
+        env,
+        () => client,
+      );
+      assert.equal(missingPasswordResponse.statusCode, 401);
+      assert.equal(missingPasswordResponse.body.error, "Release password required.");
+
+      const wrongPasswordResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/releases/v1.0/download/private.zip",
+          headers: {
+            host: "localhost",
+            "x-download-password": "wrong",
+          },
+        }),
+        wrongPasswordResponse,
+        env,
+        () => client,
+      );
+      assert.equal(wrongPasswordResponse.statusCode, 401);
+      assert.equal(wrongPasswordResponse.body.error, "Invalid release password.");
+
+      const passwordResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/releases/v1.0/download/private.zip",
+          headers: {
+            host: "localhost",
+            "x-download-password": "secret",
+          },
+        }),
+        passwordResponse,
+        env,
+        () => client,
+      );
+      assert.equal(passwordResponse.statusCode, 200);
+      assert.match(passwordResponse.headers["set-cookie"], /HttpOnly/);
+      assert.match(passwordResponse.headers["set-cookie"], /SameSite=Lax/);
+      assert.match(passwordResponse.headers["set-cookie"], /Max-Age=60/);
+      assert.equal(passwordResponse.headers["cache-control"], "private, no-store");
+      assert.equal(passwordResponse.headers.vary, "Cookie");
+
+      const cookie = passwordResponse.headers["set-cookie"].split(";")[0];
+      const cookieResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/releases/v1.0/download/private.zip",
+          headers: { host: "localhost", cookie },
+        }),
+        cookieResponse,
+        env,
+        () => client,
+      );
+      assert.equal(cookieResponse.statusCode, 200);
+
+      const expiredAt = Math.floor(Date.now() / 1000) - 1;
+      const expiredSignature = createHmac("sha256", env.ADMIN_SESSION_SECRET)
+        .update(`release-download:private-project-id:${expiredAt}`)
+        .digest("base64url");
+      const expiredCookieResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/releases/v1.0/download/private.zip",
+          headers: {
+            host: "localhost",
+            cookie: `${expiredAt}.private-project-id.${expiredSignature}`,
+          },
+        }),
+        expiredCookieResponse,
+        env,
+        () => client,
+      );
+      assert.equal(expiredCookieResponse.statusCode, 401);
+
+      const latestMissingPasswordResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/releases/latest/download/latest.zip",
+          headers: { host: "localhost" },
+        }),
+        latestMissingPasswordResponse,
+        env,
+        () => client,
+      );
+      assert.equal(latestMissingPasswordResponse.statusCode, 401);
+
+      const latestPasswordResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/releases/latest/download/latest.zip",
+          headers: {
+            host: "localhost",
+            "x-download-password": "secret",
+          },
+        }),
+        latestPasswordResponse,
+        env,
+        () => client,
+      );
+      assert.equal(latestPasswordResponse.statusCode, 200);
+
+      const unconfiguredResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/unconfigured-project/releases/v1.0/download/missing.zip",
+          headers: { host: "localhost" },
+        }),
+        unconfiguredResponse,
+        env,
+        () => client,
+      );
+      assert.equal(unconfiguredResponse.statusCode, 403);
+      assert.equal(unconfiguredResponse.body.error, "Release access is not configured.");
+      assert.deepEqual(fetchedUrls, [
+        "https://cdn.example/public.zip",
+        "https://cdn.example/private.zip",
+        "https://cdn.example/private.zip",
+        "https://cdn.example/latest.zip",
+      ]);
     } finally {
       globalThis.fetch = originalFetch;
     }

@@ -298,7 +298,7 @@ begin
       if operation_name = 'insert' then
         insert into public.projects (
           id, name, visibility, platform, description, framework, keyword,
-          primary_media, media, url, created_at, completed_at,
+          primary_media, media, url, password, created_at, completed_at,
           sort_order, footer_pin_order
         )
         values (
@@ -312,6 +312,7 @@ begin
           nullif(record_data ->> 'primary_media', ''),
           media_value,
           nullif(record_data ->> 'url', ''),
+          nullif(record_data ->> 'password', ''),
           coalesce(nullif(record_data ->> 'created_at', '')::timestamptz, now()),
           nullif(record_data ->> 'completed_at', '')::timestamptz,
           coalesce(nullif(record_data ->> 'sort_order', '')::integer, 0),
@@ -329,6 +330,11 @@ begin
           primary_media = nullif(record_data ->> 'primary_media', ''),
           media = media_value,
           url = nullif(record_data ->> 'url', ''),
+          password = case
+            when record_data ? 'password'
+              then nullif(record_data ->> 'password', '')
+            else current_project.password
+          end,
           completed_at = nullif(record_data ->> 'completed_at', '')::timestamptz,
           sort_order = coalesce(nullif(record_data ->> 'sort_order', '')::integer, 0),
           footer_pin_order = case

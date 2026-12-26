@@ -1,6 +1,8 @@
 import { isIP } from "node:net";
 import { extname } from "node:path";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { projectSlug } from "../utils/projectSlug.js";
+import { verifyProjectPassword } from "./project-password-core.mjs";
 import {
   createServiceRoleClient,
   logSafeError,
@@ -30,6 +32,16 @@ type ReleaseAsset = {
   contentType?: string | null;
 };
 
+type ReleaseProject = {
+  id: string;
+  name: string;
+  visibility?: string | null;
+  password?: string | null;
+};
+
+const releaseAccessCookieName = "neverlabs_release_access";
+const releaseAccessDurationSeconds = 60;
+
 async function findReleaseAsset(
   supabase: ReturnType<typeof createServiceRoleClient>,
   projectId: string,
@@ -57,6 +69,122 @@ function header(request: ArchiveRequest, name: string): string {
   const value = request.headers[name.toLowerCase()];
   if (Array.isArray(value)) return value.length === 1 ? value[0] ?? "" : "";
   return value ?? "";
+}
+
+function releaseSessionSecret(env: Environment): string | null {
+  const secret = env.ADMIN_SESSION_SECRET ?? "";
+  return secret.length >= 32 && !/\s/.test(secret) ? secret : null;
+}
+
+function releaseSessionSignature(payload: string, secret: string): string {
+  return createHmac("sha256", secret).update(payload).digest("base64url");
+}
+
+function safeEqual(left: string, right: string): boolean {
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(Buffer.from(left), Buffer.from(right));
+}
+
+function getReleaseAccessCookie(request: ArchiveRequest): string | null {
+  const cookies = header(request, "cookie").split(";");
+  const values: string[] = [];
+  for (const cookie of cookies) {
+    const [name, ...valueParts] = cookie.trim().split("=");
+    if (name === releaseAccessCookieName) values.push(valueParts.join("="));
+  }
+  return values.length === 1 && values[0].length <= 512
+    ? values[0] || null
+    : null;
+}
+
+function hasValidReleaseAccessCookie(
+  request: ArchiveRequest,
+  projectId: string,
+  secret: string,
+): boolean {
+  const token = getReleaseAccessCookie(request);
+  if (!token) return false;
+  const [expiresAtText, cookieProjectId, signature, ...rest] = token.split(".");
+  const expiresAt = Number(expiresAtText);
+  const now = Math.floor(Date.now() / 1000);
+  if (
+    rest.length > 0 ||
+    !expiresAtText ||
+    !cookieProjectId ||
+    !signature ||
+    !/^\d{10}$/.test(expiresAtText) ||
+    cookieProjectId !== projectId ||
+    !/^[A-Za-z0-9_-]{43}$/.test(signature) ||
+    !Number.isSafeInteger(expiresAt) ||
+    expiresAt <= now ||
+    expiresAt > now + releaseAccessDurationSeconds
+  ) {
+    return false;
+  }
+  return safeEqual(
+    signature,
+    releaseSessionSignature(
+      `release-download:${projectId}:${expiresAt}`,
+      secret,
+    ),
+  );
+}
+
+function setReleaseAccessCookie(
+  request: ArchiveRequest,
+  response: ArchiveResponse,
+  projectId: string,
+  secret: string,
+  env: Environment,
+): void {
+  const expiresAt = Math.floor(Date.now() / 1000) + releaseAccessDurationSeconds;
+  const signature = releaseSessionSignature(
+    `release-download:${projectId}:${expiresAt}`,
+    secret,
+  );
+  const secure =
+    env.NODE_ENV === "production" ||
+    header(request, "x-forwarded-proto").split(",")[0]?.trim().toLowerCase() === "https";
+  response.setHeader(
+    "Set-Cookie",
+    `${releaseAccessCookieName}=${expiresAt}.${projectId}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${releaseAccessDurationSeconds}${secure ? "; Secure" : ""}`,
+  );
+}
+
+async function authorizeReleaseProject(
+  request: ArchiveRequest,
+  response: ArchiveResponse,
+  env: Environment,
+  project: ReleaseProject,
+): Promise<boolean> {
+  if (project.visibility !== "private") return true;
+
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
+  if (typeof project.password !== "string" || project.password.length === 0) {
+    response.status(403).json({ error: "Release access is not configured." });
+    return false;
+  }
+
+  const secret = releaseSessionSecret(env);
+  if (!secret) {
+    response.status(503).json({ error: "Release access is temporarily unavailable." });
+    return false;
+  }
+
+  const suppliedPassword = header(request, "x-download-password");
+  if (suppliedPassword) {
+    if (!await verifyProjectPassword(suppliedPassword, project.password)) {
+      response.status(401).json({ error: "Invalid release password." });
+      return false;
+    }
+    setReleaseAccessCookie(request, response, project.id, secret, env);
+    return true;
+  }
+
+  if (hasValidReleaseAccessCookie(request, project.id, secret)) return true;
+  response.status(401).json({ error: "Release password required." });
+  return false;
 }
 
 function safeFilename(value: string): string {
@@ -345,8 +473,8 @@ export async function handleReleaseArchiveRequest(
       const supabase = clientFactory(env);
       const { data: projects, error: projectError } = await supabase
         .from("projects")
-        .select("id,name")
-        .eq("visibility", "public")
+        .select("id,name,visibility,password")
+        .in("visibility", ["public", "private"])
         .limit(500);
       if (projectError) throw projectError;
       const project = (projects ?? []).find(
@@ -356,6 +484,7 @@ export async function handleReleaseArchiveRequest(
         response.status(404).json({ error: "Release asset not found." });
         return;
       }
+      if (!await authorizeReleaseProject(request, response, env, project)) return;
       const asset = await findReleaseAsset(supabase, project.id, version, fileName);
       if (!asset?.url) {
         response.status(404).json({ error: "Release asset not found." });
@@ -380,7 +509,10 @@ export async function handleReleaseArchiveRequest(
       const bytes = new Uint8Array(await downloaded.arrayBuffer());
       response.setHeader("Content-Type", downloadContentType);
       response.setHeader("Content-Disposition", `attachment; filename="${safeFilename(asset.name)}"; filename*=UTF-8''${encodeURIComponent(asset.name)}`);
-      response.setHeader("Cache-Control", "private, max-age=300");
+      response.setHeader(
+        "Cache-Control",
+        project.visibility === "private" ? "private, no-store" : "private, max-age=300",
+      );
       response.setHeader("Content-Length", bytes.byteLength);
       if (request.method === "HEAD") response.status(200).end();
       else response.status(200).end(bytes);
@@ -443,8 +575,8 @@ export async function handleReleaseArchiveRequest(
     const supabase = clientFactory(env);
     const { data: projects, error: projectError } = await supabase
       .from("projects")
-      .select("id,name")
-      .eq("visibility", "public")
+      .select("id,name,visibility,password")
+      .in("visibility", ["public", "private"])
       .limit(500);
     if (projectError) throw projectError;
     const project = (projects ?? []).find(
@@ -455,6 +587,7 @@ export async function handleReleaseArchiveRequest(
       response.status(404).json({ error: "Release asset not found." });
       return;
     }
+    if (!await authorizeReleaseProject(request, response, env, project)) return;
 
     const asset = await findReleaseAsset(supabase, project.id, version, fileName);
     if (!asset?.url) {
@@ -482,7 +615,10 @@ export async function handleReleaseArchiveRequest(
     const filename = safeFilename(asset.name);
     response.setHeader("Content-Type", downloadContentType);
     response.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
-    response.setHeader("Cache-Control", "private, max-age=300");
+    response.setHeader(
+      "Cache-Control",
+      project.visibility === "private" ? "private, no-store" : "private, max-age=300",
+    );
     response.setHeader("Content-Length", bytes.byteLength);
     if (request.method === "HEAD") {
       response.status(200).end();

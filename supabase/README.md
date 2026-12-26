@@ -32,6 +32,7 @@ Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan 
 | `primary_media` | Biarkan kosong jika belum mengunggah gambar/video utama. Jika sudah, isi URL publik medianya. |
 | `media` | Biarkan nilai bawaan `[]`, atau isi array JSON berisi URL media tambahan. |
 | `url` | Opsional: URL situs/demo proyek. |
+| `password` | Untuk project private, isi hash scrypt yang dibuat oleh admin API/CLI; jangan menyimpan plaintext. Project public harus memakai `null`. |
 | `created_at` | Gunakan nilai bawaan waktu sekarang. Jika Table Editor meminta nilai, isi tanggal dan waktu saat ini. |
 | `completed_at` | Opsional. Kosongkan jika proyek masih berjalan atau tanggal selesai tidak diketahui. |
 | `sort_order` | Gunakan nilai bawaan `0`; angka lebih kecil tampil lebih dahulu. |

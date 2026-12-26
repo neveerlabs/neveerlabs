@@ -14,6 +14,7 @@ import {
   skipCleanup,
   tryCleanupNow,
 } from "../src/server/storage-cleanup-core.mjs";
+import { hashProjectPassword } from "../src/server/project-password-core.mjs";
 
 const samplePosts = [
   {
@@ -260,6 +261,56 @@ function prepareBlogPublishedAt(values, options, action) {
 
 function printJson(value) {
   console.log(JSON.stringify(value, null, 2));
+}
+
+function stripProjectPassword(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const stripped = { ...value };
+  delete stripped.password;
+  return stripped;
+}
+
+function redactProjectPassword(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const redacted = { ...value };
+  if ("password" in redacted) redacted.password = "***";
+  return redacted;
+}
+
+async function normalizeProjectPassword(record, operation) {
+  const normalized = { ...record };
+  const password = normalized.password;
+  if (normalized.visibility === "public" || normalized.visibility === null) {
+    normalized.password = null;
+  } else if (normalized.visibility === "private") {
+    if (typeof password === "string" && password.length > 0) {
+      normalized.password = await hashProjectPassword(password);
+    } else if (password === null) {
+      if (operation === "insert") {
+        throw new Error("A private project requires a download password.");
+      }
+      normalized.password = null;
+    } else if (operation === "insert") {
+      throw new Error("A private project requires a download password.");
+    } else {
+      delete normalized.password;
+    }
+  } else if (typeof password === "string" && password.length > 0) {
+    normalized.password = await hashProjectPassword(password);
+  } else if (password === null) {
+    normalized.password = null;
+  } else if (operation !== "insert") {
+    delete normalized.password;
+  }
+  return normalized;
+}
+
+async function normalizeProjectChanges(changes) {
+  return Promise.all(changes.map(async (change) => {
+    if (change.table !== "projects" || change.operation === "delete") return change;
+    const record = await normalizeProjectPassword(change.record, change.operation);
+    return { ...change, record };
+  }));
 }
 
 function createSupabaseClient() {
@@ -867,8 +918,17 @@ async function handleCommit(options) {
       change.record.id = change.id;
     }
   }
+  changes = await normalizeProjectChanges(changes);
   if (options["dry-run"] === true) {
-    printJson({ dryRun: true, changes, summary: { count: changes.length } });
+    printJson({
+      dryRun: true,
+      changes: changes.map((change) =>
+        change.table === "projects"
+          ? { ...change, record: redactProjectPassword(change.record) }
+          : change,
+      ),
+      summary: { count: changes.length },
+    });
     return;
   }
   const supabase = createSupabaseClient();
@@ -1105,7 +1165,9 @@ async function main() {
       .order("created_at", { ascending: false })
       .limit(limit);
     if (error) throw error;
-    printJson(data ?? []);
+    printJson(table === "projects"
+      ? (data ?? []).map(stripProjectPassword)
+      : data ?? []);
     return;
   }
 
@@ -1123,7 +1185,7 @@ async function main() {
     const { data, error } = await query.maybeSingle();
     if (error) throw error;
     if (!data) throw new Error(`${resource} record not found.`);
-    printJson(data);
+    printJson(table === "projects" ? stripProjectPassword(data) : data);
     return;
   }
 
@@ -1139,11 +1201,19 @@ async function main() {
       }
     }
     if (table === "projects") {
+      values = await normalizeProjectPassword(values, "insert");
       if (values.contributors !== undefined) {
         values.contributors = await resolveContributorReferences(supabase, values.contributors);
       }
       if (options["dry-run"] === true) {
-        printJson({ dryRun: true, change: { table: "projects", operation: "insert", record: values } });
+        printJson({
+          dryRun: true,
+          change: {
+            table: "projects",
+            operation: "insert",
+            record: redactProjectPassword(values),
+          },
+        });
         return;
       }
       const { data, error } = await supabase.rpc("apply_projects_commit", {
@@ -1207,16 +1277,24 @@ async function main() {
       const { data: assignments, error: assignmentError } = await supabase
         .from("project_contributors").select("contributor_id").eq("project_id", id).order("position");
       if (assignmentError) throw assignmentError;
+      const normalizedValues = await normalizeProjectPassword(values, "update");
       const record = {
         ...current,
-        ...values,
+        ...normalizedValues,
         contributors: (assignments ?? []).map((item) => item.contributor_id),
       };
       if (values.contributors !== undefined) {
         record.contributors = await resolveContributorReferences(supabase, values.contributors);
       }
       if (options["dry-run"] === true) {
-        printJson({ dryRun: true, change: { table: "projects", operation: "update", record } });
+        printJson({
+          dryRun: true,
+          change: {
+            table: "projects",
+            operation: "update",
+            record: redactProjectPassword(record),
+          },
+        });
         return;
       }
       const { data, error } = await supabase.rpc("apply_projects_commit", {

@@ -55,7 +55,10 @@ type TableName = "projects" | "project_changelogs" | "contributors";
 type SectionName = "projects" | "changelogs" | "contributors" | "media" | "blog";
 type Operation = "insert" | "update" | "delete";
 type ProjectRow = Omit<Project, "changelogs">;
-type ProjectDraft = Omit<ProjectRow, "id"> & { id?: string };
+type ProjectDraft = Omit<ProjectRow, "id"> & {
+  id?: string;
+  password?: string | null;
+};
 type ChangelogDraft = Omit<ProjectChangelog, "id"> & { id?: string };
 type ContributorDraft = Omit<ProjectContributor, "id"> & { id?: string };
 interface BlogPost {
@@ -2094,6 +2097,7 @@ function ProjectEditor({
               const visibility = (event.target.value || null) as ProjectDraft["visibility"];
               update({
                 visibility,
+                password: visibility === "public" ? null : undefined,
                 footer_pin_order: visibility !== null ? record.footer_pin_order : null,
               });
             }}>
@@ -2102,6 +2106,22 @@ function ProjectEditor({
               <option value="">Unset</option>
             </select>
           </Field>
+          {record.visibility === "private" && (
+            <Field label="Download password / 下载密码">
+              <input
+                autoComplete="new-password"
+                className="admin-input"
+                type="password"
+                value={record.password ?? ""}
+                onChange={(event) => update({
+                  password: event.target.value || undefined,
+                })}
+              />
+              <span className="admin-field-hint">
+                Used to download release assets for this private project.
+              </span>
+            </Field>
+          )}
           <div className="admin-field">
             <span className="admin-field-label">Footer project</span>
             <button
@@ -3032,11 +3052,33 @@ function readAdminWorkspaceSnapshot(): AdminWorkspaceSnapshot | null {
   return readSessionJson<AdminWorkspaceSnapshot>(ADMIN_WORKSPACE_STORAGE_KEY);
 }
 
+function stripProjectPasswordFromSnapshot(
+  snapshot: AdminWorkspaceSnapshot,
+): AdminWorkspaceSnapshot {
+  const editor = snapshot.editor?.table === "projects"
+    ? {
+        ...snapshot.editor,
+        record: (() => {
+          const record = { ...snapshot.editor.record };
+          delete record.password;
+          return record;
+        })(),
+      }
+    : snapshot.editor;
+  const staged = snapshot.staged.map(([key, change]): [string, StagedChange] => {
+    if (change.table !== "projects" || !change.record) return [key, change];
+    const record = { ...(change.record as ProjectDraft) };
+    delete record.password;
+    return [key, { ...change, record }];
+  });
+  return { ...snapshot, editor, staged };
+}
+
 function writeAdminWorkspaceSnapshot(snapshot: AdminWorkspaceSnapshot): void {
   try {
     window.sessionStorage.setItem(
       ADMIN_WORKSPACE_STORAGE_KEY,
-      JSON.stringify(snapshot),
+      JSON.stringify(stripProjectPasswordFromSnapshot(snapshot)),
     );
   } catch {
     // Workspace recovery is best-effort and must never interrupt admin security.
@@ -5338,6 +5380,25 @@ export function AdminPage() {
       if (change.operation === "delete" || !change.record) return false;
       if (
         change.table === "projects" &&
+        change.operation === "update" &&
+        (change.record as ProjectDraft).visibility === "private" &&
+        (change.record as ProjectDraft).password === undefined
+      ) {
+        const projectId = change.id ?? (change.record as ProjectDraft).id;
+        const previousProject = projects.find((project) => project.id === projectId);
+        if (previousProject?.visibility !== "private") return true;
+      }
+      if (
+        change.table === "projects" &&
+        change.operation === "insert" &&
+        (change.record as ProjectDraft).visibility === "private" &&
+        (typeof (change.record as ProjectDraft).password !== "string" ||
+          (change.record as ProjectDraft).password?.length === 0)
+      ) {
+        return true;
+      }
+      if (
+        change.table === "projects" &&
         change.operation === "insert" &&
         !(change.record as ProjectDraft).contributors?.length
       ) {
@@ -5354,7 +5415,20 @@ export function AdminPage() {
     });
     if (invalidChange) {
       setError(invalidChange.table === "projects"
-        ? invalidChange.operation === "insert" &&
+        ? invalidChange.operation === "update" &&
+          (invalidChange.record as ProjectDraft).visibility === "private" &&
+          (invalidChange.record as ProjectDraft).password === undefined &&
+          projects.find((project) =>
+            project.id === (invalidChange.id ??
+              (invalidChange.record as ProjectDraft).id),
+          )?.visibility !== "private"
+          ? "Private projects need a download password"
+          : invalidChange.operation === "insert" &&
+          (invalidChange.record as ProjectDraft).visibility === "private" &&
+          (typeof (invalidChange.record as ProjectDraft).password !== "string" ||
+            (invalidChange.record as ProjectDraft).password?.length === 0)
+          ? "Private projects need a download password"
+          : invalidChange.operation === "insert" &&
           !(invalidChange.record as ProjectDraft | undefined)?.contributors?.length
           ? "New projects need a contributor"
           : "Project name is required"

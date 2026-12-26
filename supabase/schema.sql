@@ -15,6 +15,7 @@ create table if not exists public.projects (
   primary_media text null,
   media jsonb not null default '[]'::jsonb,
   url text null,
+  password text null,
   created_at timestamptz not null default now(),
   completed_at timestamptz null,
   sort_order integer not null default 0,

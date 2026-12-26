@@ -15,6 +15,12 @@ import {
   MediaThumbnail,
 } from "../components/MediaThumbnail";
 import { MarkdownContent, MarkdownSummary } from "../components/MarkdownContent";
+import {
+  isReleaseDownloadHref,
+  PrivateReleaseDownloadDialog,
+  releaseDownloadFileName,
+  useReleaseDownload,
+} from "../components/PrivateReleaseDownloadDialog";
 import { projectSlug, releaseVersionPath, releaseAssetPath, projectMediaPath } from "../utils/projectSlug";
 import { plainMarkdownText } from "../utils/markdownText";
 import type {
@@ -779,17 +785,18 @@ function ReleaseAssetLink({
   asset,
   href,
   language,
+  isPrivate,
 }: {
   asset: ReleaseAsset;
   href: string;
   language: Language;
+  isPrivate: boolean;
 }) {
   const [status, setStatus] = useState<"idle" | "downloading" | "success" | "error">("idle");
   const [toastDismissed, setToastDismissed] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
   const statusTimerRef = useRef<number | null>(null);
-  const objectUrlRef = useRef<string | null>(null);
-  const objectUrlTimerRef = useRef<number | null>(null);
+  const releaseDownload = useReleaseDownload(language);
   const text = detailText[language];
   const formattedSize = typeof asset.size === "number"
     ? asset.size >= 1024 * 1024
@@ -800,8 +807,6 @@ function ReleaseAssetLink({
   useEffect(() => () => {
     controllerRef.current?.abort();
     if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
-    if (objectUrlTimerRef.current !== null) window.clearTimeout(objectUrlTimerRef.current);
-    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
   }, []);
 
   const setTemporaryStatus = (nextStatus: "success" | "error") => {
@@ -825,24 +830,14 @@ function ReleaseAssetLink({
     setToastDismissed(false);
     setStatus("downloading");
     try {
-      const response = await fetch(href, { signal: controller.signal });
-      if (!response.ok) throw new Error(`Download failed with status ${response.status}.`);
-      const blob = await response.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      objectUrlRef.current = objectUrl;
-      const downloadLink = document.createElement("a");
-      downloadLink.href = objectUrl;
-      downloadLink.download = asset.name;
-      downloadLink.style.display = "none";
-      document.body.append(downloadLink);
-      downloadLink.click();
-      downloadLink.remove();
-      objectUrlTimerRef.current = window.setTimeout(() => {
-        URL.revokeObjectURL(objectUrl);
-        objectUrlRef.current = null;
-        objectUrlTimerRef.current = null;
-      }, 60_000);
-      setTemporaryStatus("success");
+      const downloaded = await releaseDownload.download(
+        href,
+        asset.name,
+        isPrivate,
+        controller.signal,
+      );
+      if (downloaded) setTemporaryStatus("success");
+      else setStatus("idle");
     } catch (error) {
       if (controller.signal.aborted) return;
       setTemporaryStatus("error");
@@ -923,6 +918,7 @@ function ReleaseAssetLink({
           </button>
         </div>
       )}
+      <PrivateReleaseDownloadDialog {...releaseDownload.dialogProps} />
     </>
   );
 }
@@ -1195,12 +1191,14 @@ function ProjectMetadata({
 function ProjectChangelogHistory({
   changelogs,
   projectName,
+  isPrivate,
   language,
   projectContributors,
   onOpenDialog,
 }: {
   changelogs: ProjectChangelog[];
   projectName: string;
+  isPrivate: boolean;
   language: Language;
   projectContributors: ProjectContributor[] | null;
   onOpenDialog: (dialog: ProjectInfoDialogData) => void;
@@ -1392,6 +1390,7 @@ function ProjectChangelogHistory({
                             <ReleaseAssetLink
                               asset={asset}
                               href={releaseAssetPath(projectName, entry.version, asset.name)}
+                              isPrivate={isPrivate}
                               key={`${asset.url}-${index}`}
                               language={language}
                             />
@@ -1433,6 +1432,7 @@ export function ProjectDetailPage({
 }) {
   const text = detailText[language];
   const [dialog, setDialog] = useState<ProjectInfoDialogData | null>(null);
+  const releaseDownload = useReleaseDownload(language);
 
   if (loading) {
     return (
@@ -1565,7 +1565,23 @@ export function ProjectDetailPage({
         )}
       </div>
 
-      <section className="mt-4 pb-1 md:pb-3 lg:pb-0">
+      <section
+        className="mt-4 pb-1 md:pb-3 lg:pb-0"
+        onClick={(event) => {
+          if (project.visibility !== "private") return;
+          if (!(event.target instanceof Element)) return;
+          const anchor = event.target.closest("a");
+          const href = anchor?.getAttribute("href");
+          if (!anchor || !href || !isReleaseDownloadHref(href)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          void releaseDownload.download(
+            href,
+            releaseDownloadFileName(href),
+            true,
+          );
+        }}
+      >
         <MarkdownContent source={projectDescription(project, language)} />
         {latestChangelog && (
           <section className="mt-3 lg:hidden">
@@ -1735,6 +1751,7 @@ export function ProjectDetailPage({
       language={language}
       onClose={() => setDialog(null)}
     />
+    <PrivateReleaseDownloadDialog {...releaseDownload.dialogProps} />
     </>
   );
 }
@@ -1838,6 +1855,7 @@ function ProjectReleaseDetailContent({
                   <ReleaseAssetLink
                     asset={asset}
                     href={releaseAssetPath(project.name, entry.version, asset.name)}
+                    isPrivate={project.visibility === "private"}
                     key={`${asset.url}-${index}`}
                     language={language}
                   />
@@ -2025,6 +2043,7 @@ export function ProjectReleasesPage({
               onOpenDialog={setDialog}
               projectContributors={project.contributors}
               projectName={project.name}
+              isPrivate={project.visibility === "private"}
             />
           ) : (
             <p className="py-8 text-sm text-[#76777c]">

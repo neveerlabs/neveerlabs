@@ -21,6 +21,7 @@ import {
   ServerConfigurationError,
   type Environment,
 } from "./security.js";
+import { hashProjectPassword } from "./project-password-core.mjs";
 
 export type { Environment } from "./security.js";
 
@@ -29,6 +30,68 @@ export interface AdminRequest extends AsyncIterable<Uint8Array> {
   url?: string;
   headers: Record<string, string | string[] | undefined>;
   body?: unknown;
+}
+
+function stripProjectPassword(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const stripped = { ...(value as Record<string, unknown>) };
+  delete stripped.password;
+  return stripped;
+}
+
+function redactProjectPasswords(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactProjectPasswords);
+  if (!value || typeof value !== "object") return value;
+  const redacted: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (key !== "password") redacted[key] = redactProjectPasswords(item);
+  }
+  return redacted;
+}
+
+async function normalizeProjectChanges(changes: unknown[]): Promise<unknown[]> {
+  return Promise.all(changes.map(async (change) => {
+    if (!change || typeof change !== "object" || Array.isArray(change)) return change;
+    const changeRecord = change as Record<string, unknown>;
+    if (changeRecord.table !== "projects" || changeRecord.operation === "delete") {
+      return change;
+    }
+    const record = changeRecord.record;
+    if (!record || typeof record !== "object" || Array.isArray(record)) return change;
+
+    const project = { ...(record as Record<string, unknown>) };
+    const visibility = project.visibility;
+    const password = project.password;
+    if (visibility === "public" || visibility === null) {
+      project.password = null;
+    } else if (visibility === "private") {
+      if (typeof password === "string" && password.length > 0) {
+        project.password = await hashProjectPassword(password);
+      } else if (password === null) {
+        if (changeRecord.operation === "insert") {
+          throw new RequestBodyError(
+            "A private project requires a download password.",
+            400,
+          );
+        }
+        project.password = null;
+      } else if (changeRecord.operation === "insert") {
+        throw new RequestBodyError(
+          "A private project requires a download password.",
+          400,
+        );
+      } else {
+        delete project.password;
+      }
+    } else if (typeof password === "string" && password.length > 0) {
+      project.password = await hashProjectPassword(password);
+    } else if (password === null) {
+      project.password = null;
+    } else if (changeRecord.operation !== "insert") {
+      delete project.password;
+    }
+    return { ...changeRecord, record: project };
+  }));
 }
 
 export interface AdminResponse {
@@ -560,7 +623,9 @@ async function getAllRows(
     const { data, error } = await query;
     if (error) throw error;
     rows.push(...(data ?? []));
-    if (!data || data.length < pageSize) return rows;
+    if (!data || data.length < pageSize) {
+      return table === "projects" ? rows.map(stripProjectPassword) : rows;
+    }
   }
 }
 
@@ -603,7 +668,7 @@ const commitRecordFields = {
   contributors: ["id", "name", "url"],
   projects: [
     "id", "name", "visibility", "platform", "description", "framework",
-    "keyword", "primary_media", "media", "url", "created_at", "completed_at",
+    "keyword", "primary_media", "media", "url", "password", "created_at", "completed_at",
     "sort_order", "footer_pin_order", "contributors",
   ],
   project_changelogs: [
@@ -826,6 +891,9 @@ function isValidCommitRecord(
       record.primary_media !== null &&
       !isSafeWebUrl(record.primary_media, true, true)) return false;
     if ("url" in record && record.url !== null && !isSafeWebUrl(record.url)) return false;
+    if ("password" in record &&
+      record.password !== null &&
+      typeof record.password !== "string") return false;
     if ("created_at" in record && !isTimestamp(record.created_at)) return false;
     if ("completed_at" in record && !isTimestamp(record.completed_at, true)) return false;
     if ("sort_order" in record &&
@@ -1321,7 +1389,7 @@ export async function handleAdminRequest(
         return;
       }
       const requestBody = body as Record<string, unknown>;
-      const changes = requestBody.changes;
+      let changes = requestBody.changes as unknown[];
       const mediaPathsToDelete = requestBody.mediaPathsToDelete ?? [];
       if (
         !Array.isArray(changes) ||
@@ -1337,6 +1405,7 @@ export async function handleAdminRequest(
         });
         return;
       }
+      changes = await normalizeProjectChanges(changes);
 
       const oldSupabaseBKeys = new Set<string>();
       const retainedSupabaseBKeys = new Set<string>();
@@ -1442,7 +1511,7 @@ export async function handleAdminRequest(
         data && typeof data === "object" && !Array.isArray(data)
           ? { ...(data as Record<string, unknown>), ...summary }
           : { result: data, ...summary };
-      respond(response, 200, result);
+      respond(response, 200, redactProjectPasswords(result));
       return;
     }
 
