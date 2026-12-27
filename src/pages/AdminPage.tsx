@@ -851,14 +851,16 @@ function Field({
   children,
   hint,
   required = false,
+  className = "",
 }: {
   label: string;
   children: ReactNode;
   hint?: string;
   required?: boolean;
+  className?: string;
 }) {
   return (
-    <label className="admin-field">
+    <label className={`admin-field${className ? ` ${className}` : ""}`}>
       <span className="admin-field-label">
         {label}
         {required && <span aria-hidden="true"> *</span>}
@@ -2063,7 +2065,7 @@ function ProjectEditor({
     <div className="admin-editor">
       <div className="admin-form-section">
         <h3>{isNew ? "New project" : "Project details"}</h3>
-        <div className="admin-form-grid">
+        <div className="admin-form-grid admin-editor-grid">
           <Field label="Project name">
             <input className="admin-input" value={record.name} onChange={(event) => update({ name: event.target.value })} autoFocus />
           </Field>
@@ -2198,7 +2200,7 @@ function ProjectEditor({
             onCreate={onCreateContributor}
           />
         </div>
-        <Field label="Description">
+        <Field className="admin-form-full" label="Description">
           <MarkdownEditor value={record.description} onChange={updateDescription} />
         </Field>
       </div>
@@ -2418,7 +2420,7 @@ function ChangelogEditor({
     <div className="admin-editor">
       <div className="admin-form-section">
         <h3>{isNew ? "New changelog" : "Release details"}</h3>
-        <div className="admin-form-grid">
+        <div className="admin-form-grid admin-editor-grid">
           <Field label="Project">
             <span>{projects.find((project) => project.id === record.project_id)?.name ?? "Project unavailable"}</span>
           </Field>
@@ -2542,10 +2544,10 @@ function ChangelogEditor({
             onCreate={onCreateContributor}
           />
         </div>
-        <Field label="Description">
+        <Field className="admin-form-full" label="Description">
           <MarkdownEditor value={record.description} onChange={updateDescription} />
         </Field>
-        <Field label="Assets" hint="Upload ZIP, TAR.GZ, DEB, or any other release file.">
+        <Field className="admin-form-full" label="Assets" hint="Upload ZIP, TAR.GZ, DEB, or any other release file.">
           <label className="admin-file-upload">
             <input
               accept=""
