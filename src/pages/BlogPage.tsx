@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
-import { ArrowLeft, ArrowUpRight, Search } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { MarkdownContent } from "../components/MarkdownContent";
 import type { Language } from "../types/projects";
 import type { BlogPost } from "../types/blog";
@@ -34,6 +34,14 @@ const copy = {
     notFound: "Article not found",
     notFoundDescription: "This article may have been moved or is no longer published.",
     clear: "Clear search",
+    previousPost: "Previous article",
+    nextPost: "Next article",
+    previousShort: "Prev",
+    nextShort: "Next",
+    noPreviousPost: "No previous article",
+    noNextPost: "No next article",
+    postPage: "Article page",
+    blogNavigation: "Blog article navigation",
   },
   zh: {
     title: "Neverlabs 笔记",
@@ -56,6 +64,14 @@ const copy = {
     notFound: "文章未找到",
     notFoundDescription: "文章可能已移动或不再发布。",
     clear: "清除搜索",
+    previousPost: "上一篇文章",
+    nextPost: "下一篇文章",
+    previousShort: "上一个",
+    nextShort: "下一个",
+    noPreviousPost: "没有上一篇文章",
+    noNextPost: "没有下一篇文章",
+    postPage: "文章页",
+    blogNavigation: "文章导航",
   },
 } as const;
 
@@ -105,6 +121,7 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
   const [posts, setPosts] = useState<BlogPost[]>([]);
   const [post, setPost] = useState<BlogPost | null>(null);
   const [recommendedPosts, setRecommendedPosts] = useState<BlogPost[]>([]);
+  const [navigationPosts, setNavigationPosts] = useState<BlogPost[]>([]);
   const [loadState, setLoadState] = useState<
     "loading" | "ready" | "error" | "not-found"
   >("loading");
@@ -118,6 +135,7 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
     setPosts([]);
     setPost(null);
     setRecommendedPosts([]);
+    setNavigationPosts([]);
     setLoadState("loading");
     const endpoint = slug
       ? `/api/blog?slug=${encodeURIComponent(slug)}`
@@ -147,6 +165,7 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
               if (!Array.isArray(recommendations)) {
                 throw new Error("Blog API returned an invalid recommendations list.");
               }
+              setNavigationPosts(recommendations);
               setRecommendedPosts(recommendPosts(data, recommendations));
             })
             .catch((error: unknown) => {
@@ -290,6 +309,17 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
 
     const title = localizedText(post.title, language);
     const publishedDate = formattedDate(post.published_at, language);
+    const postIndex = navigationPosts.findIndex((item) => item.id === post.id);
+    const previousPost = postIndex > 0 ? navigationPosts[postIndex - 1] : undefined;
+    const nextPost = postIndex >= 0 ? navigationPosts[postIndex + 1] : undefined;
+    const canShowBlogNavigation = navigationPosts.length > 0;
+    const firstVisiblePostIndex = Math.max(
+      0,
+      Math.min(postIndex - 2, navigationPosts.length - 5),
+    );
+    const visiblePostPages = postIndex >= 0
+      ? navigationPosts.slice(firstVisiblePostIndex, firstVisiblePostIndex + 5)
+      : [];
     return (
       <article className={`blog-article${recommendedPosts.length ? " blog-article--with-recommendations" : ""}`}>
         <div className="blog-article-main">
@@ -318,6 +348,59 @@ export function BlogPage({ language, slug, onNavigate, onBack }: BlogPageProps) 
           <div className="blog-article-content">
             <MarkdownContent source={localizedText(post.content, language)} />
           </div>
+          {canShowBlogNavigation && (
+            <div className="mt-8 flex items-center justify-center">
+              <nav aria-label={text.blogNavigation} className="flex items-center gap-3">
+                <button
+                  aria-label={previousPost
+                    ? `${text.previousPost}: ${localizedText(previousPost.title, language)}`
+                    : text.noPreviousPost}
+                  className="inline-flex items-center gap-1 px-1 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-[#76777c] transition-colors hover:text-[#1a1918] focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed] disabled:cursor-not-allowed disabled:text-[#c9c7c3]"
+                  disabled={!previousPost}
+                  onClick={() => {
+                    if (previousPost) onNavigate(previousPost.slug);
+                  }}
+                  type="button"
+                >
+                  <ChevronLeft aria-hidden="true" size={14} />
+                  {text.previousShort}
+                </button>
+                <div className="flex items-center gap-2">
+                  {visiblePostPages.map((pagePost, index) => {
+                    const pageNumber = firstVisiblePostIndex + index + 1;
+                    const isCurrentPage = pageNumber === postIndex + 1;
+                    return (
+                      <button
+                        aria-current={isCurrentPage ? "page" : undefined}
+                        aria-label={`${text.postPage} ${pageNumber}: ${localizedText(pagePost.title, language)}`}
+                        className={`min-w-5 px-1 py-1 text-center text-xs transition-colors focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed] disabled:cursor-default ${isCurrentPage ? "font-semibold text-[#1a1918] underline underline-offset-4" : "text-[#76777c] hover:text-[#1a1918]"}`}
+                        disabled={isCurrentPage}
+                        key={pagePost.id}
+                        onClick={() => onNavigate(pagePost.slug)}
+                        type="button"
+                      >
+                        {pageNumber}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  aria-label={nextPost
+                    ? `${text.nextPost}: ${localizedText(nextPost.title, language)}`
+                    : text.noNextPost}
+                  className="inline-flex items-center gap-1 px-1 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-[#76777c] transition-colors hover:text-[#1a1918] focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4774ed] disabled:cursor-not-allowed disabled:text-[#c9c7c3]"
+                  disabled={!nextPost}
+                  onClick={() => {
+                    if (nextPost) onNavigate(nextPost.slug);
+                  }}
+                  type="button"
+                >
+                  {text.nextShort}
+                  <ChevronRight aria-hidden="true" size={14} />
+                </button>
+              </nav>
+            </div>
+          )}
         </div>
         {recommendedPosts.length > 0 && (
           <aside aria-labelledby="blog-recommendations-heading" className="blog-recommendations">
