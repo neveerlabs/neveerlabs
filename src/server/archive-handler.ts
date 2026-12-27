@@ -355,6 +355,23 @@ export async function handleReleaseArchiveRequest(
   );
   const parts = url.pathname.split("/").filter(Boolean);
   if (
+    parts.length === 5 &&
+    parts[0] === "archive" &&
+    parts[1] === "projects" &&
+    parts[3] === "license"
+  ) {
+    parts.splice(
+      0,
+      parts.length,
+      "projects",
+      parts[2],
+      "archive",
+      "public",
+      "license",
+      parts[4],
+    );
+  }
+  if (
     parts.length === 6 &&
     parts[0] === "archive" &&
     parts[1] === "projects" &&
@@ -575,6 +592,78 @@ export async function handleReleaseArchiveRequest(
     } catch (error) {
       logSafeError("Release archive request failed:", error);
       response.status(503).json({ error: "Release archive is temporarily unavailable." });
+    }
+    return;
+  }
+
+  if (
+    parts.length === 6 &&
+    parts[0] === "projects" &&
+    parts[2] === "archive" &&
+    parts[3] === "public" &&
+    parts[4] === "license"
+  ) {
+    const projectSegment = parts[1];
+    const fileSegment = parts[5];
+    try {
+      const projectSlugValue = decodeURIComponent(projectSegment);
+      const fileName = decodeURIComponent(fileSegment);
+      if (
+        !/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(projectSlugValue) ||
+        !fileName ||
+        /[\/\\\u0000-\u001f\u007f]/.test(fileName)
+      ) {
+        response.status(400).json({ error: "Invalid project license path." });
+        return;
+      }
+      const supabase = clientFactory(env);
+      const { data: projects, error: projectError } = await supabase
+        .from("projects")
+        .select("id,name,visibility,password,license_name,license_file_name,license_url")
+        .in("visibility", ["public", "private"])
+        .limit(500);
+      if (projectError) throw projectError;
+      const project = (projects ?? []).find(
+        (candidate) =>
+          projectSlug(candidate.name).toLowerCase() === projectSlugValue.toLowerCase(),
+      );
+      if (
+        !project ||
+        project.license_file_name !== fileName ||
+        typeof project.license_url !== "string"
+      ) {
+        response.status(404).json({ error: "Project license not found." });
+        return;
+      }
+      if (!await authorizeReleaseProject(request, response, env, project)) return;
+      if (!safeRemoteUrl(project.license_url)) {
+        response.status(404).json({ error: "Project license not found." });
+        return;
+      }
+      const downloaded = await fetch(project.license_url, {
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!downloaded.ok) {
+        response.status(downloaded.status).json({ error: "Project license could not be downloaded." });
+        return;
+      }
+      const bytes = new Uint8Array(await downloaded.arrayBuffer());
+      response.setHeader("Content-Type", "text/plain");
+      response.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${safeFilename(project.license_file_name || "LICENSE")}"`,
+      );
+      response.setHeader(
+        "Cache-Control",
+        project.visibility === "private" ? "private, no-store" : "private, max-age=300",
+      );
+      response.setHeader("Content-Length", bytes.byteLength);
+      if (request.method === "HEAD") response.status(200).end();
+      else response.status(200).end(bytes);
+    } catch (error) {
+      logSafeError("Project license request failed:", error);
+      response.status(503).json({ error: "Project license is temporarily unavailable." });
     }
     return;
   }

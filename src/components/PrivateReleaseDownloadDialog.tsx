@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 type Language = "en" | "zh";
 
@@ -67,7 +68,10 @@ function sameOriginReleasePath(href: string): string {
 export function isReleaseDownloadHref(href: string): boolean {
   try {
     const pathname = new URL(sameOriginReleasePath(href), window.location.origin).pathname;
-    return /^\/archive\/projects\/[^/]+\/releases\/[^/]+\/download(?:\/[^/]+)?\/?$/u.test(pathname);
+    return (
+      /^\/archive\/projects\/[^/]+\/releases\/[^/]+\/download(?:\/[^/]+)?\/?$/u.test(pathname) ||
+      /^\/archive\/projects\/[^/]+\/license\/[^/]+$/u.test(pathname)
+    );
   } catch {
     return false;
   }
@@ -77,6 +81,9 @@ export function releaseDownloadFileName(href: string): string {
   try {
     const pathname = new URL(sameOriginReleasePath(href), window.location.origin).pathname;
     const segments = pathname.split("/").filter(Boolean);
+    if (segments.includes("license")) {
+      return decodeURIComponent(segments.at(-1) ?? "LICENSE");
+    }
     if (segments.at(-1) === "download") return "assets.zip";
     return decodeURIComponent(segments.at(-1) ?? "release");
   } catch {
@@ -203,7 +210,8 @@ export function PrivateReleaseDownloadDialog({
   }, [open]);
 
   if (!open) return null;
-  return (
+  if (typeof document === "undefined") return null;
+  return createPortal(
     <div
       aria-modal="true"
       className="fixed inset-0 z-[120] flex items-center justify-center bg-black/45 p-4"
@@ -253,6 +261,7 @@ export function PrivateReleaseDownloadDialog({
           </button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -191,6 +191,7 @@ function relativeTimeLabel(date: string, language: Language): string {
 function hasProjectMetadata(project: Project): boolean {
   return Boolean(
     project.url ||
+      project.license_name ||
       project.keyword?.length ||
       project.changelogs.length ||
       project.contributors?.length ||
@@ -202,10 +203,12 @@ function MediaGallery({
   project,
   language,
   onOpenDialog,
+  onDownloadLicense,
 }: {
   project: Project;
   language: Language;
   onOpenDialog: (dialog: ProjectInfoDialogData) => void;
+  onDownloadLicense: (href: string, fileName: string) => void;
 }) {
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const media = [...new Set([project.primary_media, ...(project.media ?? [])].filter(
@@ -455,6 +458,7 @@ function MediaGallery({
                     <ProjectMetadata
                       language={language}
                       onOpenDialog={onOpenDialog}
+                      onDownloadLicense={onDownloadLicense}
                       project={project}
                       variant="gallery"
                     />
@@ -927,11 +931,13 @@ function ProjectMetadata({
   project,
   language,
   onOpenDialog,
+  onDownloadLicense,
   variant = "sidebar",
 }: {
   project: Project;
   language: Language;
   onOpenDialog: (dialog: ProjectInfoDialogData) => void;
+  onDownloadLicense: (href: string, fileName: string) => void;
   variant?: "sidebar" | "gallery";
 }) {
   const text = detailText[language];
@@ -950,6 +956,24 @@ function ProjectMetadata({
     : releasesHref;
 
   if (!hasProjectMetadata(project)) return null;
+
+  const licenseSection = project.license_name && project.license_file_name ? (
+    <section className="min-w-0">
+      <h3 className={sectionHeadingClass}>{language === "zh" ? "许可证" : "License"}</h3>
+      <button
+        className={`${isGalleryCard ? "mt-1" : "mt-0.5"} max-w-full truncate text-left text-[#454440] hover:text-[#4774ed] ${
+          isGalleryCard ? "text-xs" : "text-[13px]"
+        }`}
+        onClick={() => {
+          const href = `/archive/projects/${encodeURIComponent(projectSlug(project.name))}/license/${encodeURIComponent(project.license_file_name ?? "LICENSE")}`;
+          onDownloadLicense(href, project.license_file_name ?? "LICENSE");
+        }}
+        type="button"
+      >
+        {project.license_name}
+      </button>
+    </section>
+  ) : null;
 
   const websiteSection = project.url ? (
     <section className="min-w-0">
@@ -1130,7 +1154,7 @@ function ProjectMetadata({
   ) : null;
 
   const hasLeftColumn = Boolean(
-    project.url || latestRelease || project.contributors?.length,
+    project.url || project.license_name || latestRelease || project.contributors?.length,
   );
   const hasRightColumn = Boolean(project.keyword?.length || project.framework?.length);
   const useGalleryColumns =
@@ -1166,6 +1190,7 @@ function ProjectMetadata({
           <>
             <div className="flex min-w-0 flex-col gap-y-0.5">
               {websiteSection}
+              {licenseSection}
               {latestReleaseSection}
               {contributorsSection}
             </div>
@@ -1177,6 +1202,7 @@ function ProjectMetadata({
         ) : (
           <>
             {websiteSection}
+            {licenseSection}
             {keywordsSection}
             {latestReleaseSection}
             {contributorsSection}
@@ -1459,6 +1485,17 @@ export function ProjectDetailPage({
 
   const hasMedia = Boolean(project.primary_media || project.media.length > 0);
   const hasMetadata = hasProjectMetadata(project);
+  const handleLicenseDownload = (href: string, fileName: string) => {
+    void releaseDownload.download(
+      href,
+      fileName,
+      project.visibility === "private",
+    ).catch((error: unknown) => {
+      releaseDownload.showNotice(
+        error instanceof Error ? error.message : text.downloadFailed,
+      );
+    });
+  };
   const latestChangelog = [...project.changelogs].sort(
     (first, second) =>
       new Date(second.released_at).getTime() -
@@ -1551,6 +1588,7 @@ export function ProjectDetailPage({
             key={project.id}
             language={language}
             onOpenDialog={setDialog}
+            onDownloadLicense={handleLicenseDownload}
             project={project}
           />
         )}
@@ -1559,6 +1597,7 @@ export function ProjectDetailPage({
             <ProjectMetadata
               language={language}
               onOpenDialog={setDialog}
+              onDownloadLicense={handleLicenseDownload}
               project={project}
             />
           </div>

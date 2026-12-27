@@ -692,7 +692,8 @@ const commitRecordFields = {
   contributors: ["id", "name", "url"],
   projects: [
     "id", "name", "visibility", "platform", "description", "framework",
-    "keyword", "primary_media", "media", "url", "password", "created_at", "completed_at",
+    "keyword", "primary_media", "media", "url", "password",
+    "license_name", "license_file_name", "license_url", "created_at", "completed_at",
     "sort_order", "footer_pin_order", "contributors",
   ],
   project_changelogs: [
@@ -915,6 +916,21 @@ function isValidCommitRecord(
       record.primary_media !== null &&
       !isSafeWebUrl(record.primary_media, true, true)) return false;
     if ("url" in record && record.url !== null && !isSafeWebUrl(record.url)) return false;
+    if ("license_name" in record &&
+      record.license_name !== null &&
+      (typeof record.license_name !== "string" ||
+        !record.license_name.trim() ||
+        record.license_name.length > 160 ||
+        /[\u0000-\u001f\u007f]/.test(record.license_name))) return false;
+    if ("license_file_name" in record &&
+      record.license_file_name !== null &&
+      (typeof record.license_file_name !== "string" ||
+        !record.license_file_name.trim() ||
+        record.license_file_name.length > 255 ||
+        /[\/\\\u0000-\u001f\u007f]/.test(record.license_file_name))) return false;
+    if ("license_url" in record &&
+      record.license_url !== null &&
+      !isSafeWebUrl(record.license_url, false, true)) return false;
     if ("password" in record &&
       record.password !== null &&
       typeof record.password !== "string") return false;

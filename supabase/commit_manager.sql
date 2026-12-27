@@ -298,7 +298,8 @@ begin
       if operation_name = 'insert' then
         insert into public.projects (
           id, name, visibility, platform, description, framework, keyword,
-          primary_media, media, url, password, created_at, completed_at,
+          primary_media, media, url, password, license_name, license_file_name, license_url,
+          created_at, completed_at,
           sort_order, footer_pin_order
         )
         values (
@@ -313,6 +314,9 @@ begin
           media_value,
           nullif(record_data ->> 'url', ''),
           nullif(record_data ->> 'password', ''),
+          nullif(record_data ->> 'license_name', ''),
+          nullif(record_data ->> 'license_file_name', ''),
+          nullif(record_data ->> 'license_url', ''),
           coalesce(nullif(record_data ->> 'created_at', '')::timestamptz, now()),
           nullif(record_data ->> 'completed_at', '')::timestamptz,
           coalesce(nullif(record_data ->> 'sort_order', '')::integer, 0),
@@ -343,6 +347,21 @@ begin
           primary_media = nullif(record_data ->> 'primary_media', ''),
           media = media_value,
           url = nullif(record_data ->> 'url', ''),
+          license_name = case
+            when record_data ? 'license_name'
+              then nullif(record_data ->> 'license_name', '')
+            else current_project.license_name
+          end,
+          license_file_name = case
+            when record_data ? 'license_file_name'
+              then nullif(record_data ->> 'license_file_name', '')
+            else current_project.license_file_name
+          end,
+          license_url = case
+            when record_data ? 'license_url'
+              then nullif(record_data ->> 'license_url', '')
+            else current_project.license_url
+          end,
           password = case
             when coalesce(
               record_data ->> 'visibility',

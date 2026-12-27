@@ -2018,6 +2018,12 @@ function ProjectEditor({
 }) {
   const [record, setRecord] = useState<ProjectDraft>(() => structuredClone(initial));
   const [passwordDirty, setPasswordDirty] = useState(false);
+  const [licenseDialogOpen, setLicenseDialogOpen] = useState(false);
+  const [licenseNameInput, setLicenseNameInput] = useState(record.license_name ?? "");
+  const [licenseTextInput, setLicenseTextInput] = useState("");
+  const [licenseFileInput, setLicenseFileInput] = useState<File | null>(null);
+  const [licenseSaving, setLicenseSaving] = useState(false);
+  const [licenseError, setLicenseError] = useState("");
   const update = (patch: Partial<ProjectDraft>) => {
     const next = { ...record, ...patch };
     setRecord(next);
@@ -2025,6 +2031,71 @@ function ProjectEditor({
   };
   const updateDescription = (language: Language, value: string) =>
     update({ description: { ...record.description, [language]: value } });
+  const saveLicense = async () => {
+    if (!licenseNameInput.trim()) {
+      setLicenseError("License name is required.");
+      return;
+    }
+    const file = licenseFileInput;
+    if (!file && !licenseTextInput.trim()) {
+      setLicenseError("Upload a license file or enter license text.");
+      return;
+    }
+    if (file && file.name !== "LICENSE" &&
+      !/\.txt$/i.test(file.name)) {
+      setLicenseError("License file must be named LICENSE or end in .txt.");
+      return;
+    }
+    setLicenseSaving(true);
+    setLicenseError("");
+    try {
+      const licenseFile = file ?? new File(
+        [licenseTextInput],
+        "LICENSE",
+        { type: "text/plain" },
+      );
+      const presign = await adminRequest<{
+        objectKey: string;
+        uploadUrl: string;
+        method: string;
+        headers: Record<string, string>;
+      }>("/api/release/presign", {
+        method: "POST",
+        body: {
+          filename: licenseFile.name,
+          contentType: "text/plain",
+          sizeBytes: licenseFile.size,
+        },
+      });
+      const upload = await fetch(presign.uploadUrl, {
+        method: presign.method,
+        headers: presign.headers,
+        body: licenseFile,
+      });
+      if (!upload.ok) throw new Error("License upload failed.");
+      const verified = await adminRequest<{
+        url: string;
+      }>("/api/release/verify", {
+        method: "POST",
+        body: {
+          objectKey: presign.objectKey,
+          name: licenseFile.name,
+          contentType: "text/plain",
+          size: licenseFile.size,
+        },
+      });
+      update({
+        license_name: licenseNameInput.trim(),
+        license_file_name: licenseFile.name,
+        license_url: verified.url,
+      });
+      setLicenseDialogOpen(false);
+    } catch (caught) {
+      setLicenseError(caught instanceof Error ? caught.message : "Unable to save license.");
+    } finally {
+      setLicenseSaving(false);
+    }
+  };
   const frameworkOptions = useMemo(
     () => buildProjectValueOptions([
       ...projects
@@ -2226,6 +2297,97 @@ function ProjectEditor({
           onBrowse={onBrowseMedia}
         />
       </div>
+
+      <div className="admin-form-section">
+        <h3>License</h3>
+        {record.license_name ? (
+          <div className="flex items-center gap-2">
+            <span className="admin-license-name">{record.license_name}</span>
+            <button
+              className="admin-button admin-button-quiet"
+              onClick={() => setLicenseDialogOpen(true)}
+              type="button"
+            >
+              Change
+            </button>
+            <button
+              className="admin-button admin-button-danger"
+              onClick={() => update({
+                license_name: null,
+                license_file_name: null,
+                license_url: null,
+              })}
+              type="button"
+            >
+              Remove
+            </button>
+          </div>
+        ) : (
+          <button
+            className="admin-button admin-button-quiet"
+            onClick={() => setLicenseDialogOpen(true)}
+            type="button"
+          >
+            Add license
+          </button>
+        )}
+      </div>
+
+      {licenseDialogOpen && (
+        <div
+          className="admin-license-dialog-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setLicenseDialogOpen(false);
+          }}
+        >
+          <div className="admin-license-dialog" role="dialog" aria-modal="true">
+            <h3>Project license</h3>
+            <label className="admin-field">
+              <span className="admin-field-label">License name</span>
+              <input
+                className="admin-input"
+                value={licenseNameInput}
+                onChange={(event) => setLicenseNameInput(event.target.value)}
+              />
+            </label>
+            <label className="admin-field">
+              <span className="admin-field-label">Upload LICENSE or .txt</span>
+              <input
+                accept=".txt,text/plain,LICENSE"
+                type="file"
+                onChange={(event) => setLicenseFileInput(event.target.files?.[0] ?? null)}
+              />
+            </label>
+            <label className="admin-field">
+              <span className="admin-field-label">Or enter license text</span>
+              <textarea
+                className="admin-input"
+                rows={8}
+                value={licenseTextInput}
+                onChange={(event) => setLicenseTextInput(event.target.value)}
+              />
+            </label>
+            {licenseError && <p className="admin-form-error">{licenseError}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                className="admin-button admin-button-quiet"
+                onClick={() => setLicenseDialogOpen(false)}
+                type="button"
+              >
+                Cancel
+              </button>
+              <button
+                className="admin-button admin-button-primary"
+                disabled={licenseSaving}
+                onClick={() => void saveLicense()}
+                type="button"
+              >
+                Save license
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

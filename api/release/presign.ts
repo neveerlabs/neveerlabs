@@ -13,6 +13,7 @@ const allowedTypes = new Set([
   "application/x-msdownload",
   "application/octet-stream",
   "application/vnd.debian.binary-package",
+  "text/plain",
 ]);
 
 function safeFilename(filename: string): string | null {

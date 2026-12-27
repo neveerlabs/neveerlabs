@@ -3171,6 +3171,33 @@
   border-top: 1px solid #eceef2;
 }
 
+.admin-license-dialog-backdrop {
+  position: fixed;
+  z-index: 120;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(20, 22, 28, 0.45);
+}
+
+.admin-license-dialog {
+  width: min(560px, 100%);
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid #dfe2e8;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 20px 60px rgba(20, 22, 28, 0.24);
+}
+
+.admin-license-name {
+  min-width: 0;
+  color: #343741;
+  font-weight: 600;
+}
+
 .admin-editor-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;

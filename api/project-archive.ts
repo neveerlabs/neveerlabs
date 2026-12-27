@@ -27,7 +27,7 @@ export default async function projectArchiveHandler(
   const version = queryValue(request.query.version);
 
   if (
-    (type !== "media" && type !== "release") ||
+    (type !== "media" && type !== "release" && type !== "license") ||
     !project ||
     (type === "media" && !file) ||
     (type === "release" && file !== null && !file) ||
@@ -39,7 +39,8 @@ export default async function projectArchiveHandler(
       (!version ||
         version.length > 120 ||
         /[\u0000-\u001f\u007f/\\]/.test(version))) ||
-    (type === "media" && version !== null)
+    (type !== "release" && version !== null) ||
+    (type === "license" && !file)
   ) {
     response.status(400).json({ error: "Invalid project archive request." });
     return;
@@ -47,6 +48,8 @@ export default async function projectArchiveHandler(
 
   const archivePath = type === "media"
     ? `/projects/${encodeURIComponent(project)}/archive/public/media/${encodeURIComponent(file)}`
+    : type === "license"
+      ? `/projects/${encodeURIComponent(project)}/archive/public/license/${encodeURIComponent(file)}`
     : file === null
       ? `/projects/${encodeURIComponent(project)}/archive/public/release/${encodeURIComponent(version ?? "")}`
       : `/projects/${encodeURIComponent(project)}/archive/public/release/${encodeURIComponent(version ?? "")}/${encodeURIComponent(file)}`;

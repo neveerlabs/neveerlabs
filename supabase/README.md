@@ -33,6 +33,9 @@ Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan 
 | `media` | Biarkan nilai bawaan `[]`, atau isi array JSON berisi URL media tambahan. |
 | `url` | Opsional: URL situs/demo proyek. |
 | `password` | Untuk project private, isi hash scrypt yang dibuat oleh admin API/CLI; jangan menyimpan plaintext. Project public harus memakai `null`. |
+| `license_name` | Opsional: nama tampilan license project. |
+| `license_file_name` | Opsional: nama file license yang disimpan di storage dan dipakai sebagai nama attachment. |
+| `license_url` | Opsional: URL file license di storage release. Jangan mengembalikan atau mengekspos kolom ini melalui API publik. |
 | `created_at` | Gunakan nilai bawaan waktu sekarang. Jika Table Editor meminta nilai, isi tanggal dan waktu saat ini. |
 | `completed_at` | Opsional. Kosongkan jika proyek masih berjalan atau tanggal selesai tidak diketahui. |
 | `sort_order` | Gunakan nilai bawaan `0`; angka lebih kecil tampil lebih dahulu. |

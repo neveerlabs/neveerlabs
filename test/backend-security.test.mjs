@@ -800,6 +800,28 @@ describe("admin request security", () => {
     assert.equal(admin.isAllowedCommitChange({
       table: "projects",
       operation: "update",
+      record: {
+        id,
+        name: "Safe project",
+        visibility: "public",
+        license_name: "MIT License",
+        license_file_name: "LICENSE",
+        license_url: "https://cdn.example/license/LICENSE",
+      },
+    }), true);
+    assert.equal(admin.isAllowedCommitChange({
+      table: "projects",
+      operation: "update",
+      record: {
+        id,
+        name: "Safe project",
+        license_name: "MIT License",
+        license_file_name: "../LICENSE",
+      },
+    }), false);
+    assert.equal(admin.isAllowedCommitChange({
+      table: "projects",
+      operation: "update",
       record: { id, name: "Safe project", visibility: "public" },
     }), true);
     assert.equal(admin.isAllowedCommitChange({
@@ -1665,11 +1687,17 @@ describe("public data and validation boundaries", () => {
         id: "public-project-id",
         name: "Public Project",
         visibility: "public",
+        license_name: "MIT License",
+        license_file_name: "LICENSE",
+        license_url: "https://cdn.example/LICENSE",
       }, {
         id: "private-project-id",
         name: "Private Project",
         visibility: "private",
         password: hash,
+        license_name: "MIT License",
+        license_file_name: "LICENSE",
+        license_url: "https://cdn.example/private-LICENSE",
       }, {
         id: "unconfigured-project-id",
         name: "Unconfigured Project",
@@ -1726,6 +1754,20 @@ describe("public data and validation boundaries", () => {
       );
       assert.equal(publicResponse.statusCode, 200);
 
+      const publicLicenseResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/public-project/license/LICENSE",
+          headers: { host: "localhost" },
+        }),
+        publicLicenseResponse,
+        env,
+        () => client,
+      );
+      assert.equal(publicLicenseResponse.statusCode, 200);
+      assert.equal(publicLicenseResponse.headers["content-type"], "text/plain");
+
       const publicAllResponse = responseMock();
       await archive.handleReleaseArchiveRequest(
         requestMock({
@@ -1759,6 +1801,20 @@ describe("public data and validation boundaries", () => {
       );
       assert.equal(missingPasswordResponse.statusCode, 401);
       assert.equal(missingPasswordResponse.body.error, "Release password required.");
+
+      const privateLicenseResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/license/LICENSE",
+          headers: { host: "localhost" },
+        }),
+        privateLicenseResponse,
+        env,
+        () => client,
+      );
+      assert.equal(privateLicenseResponse.statusCode, 401);
+      assert.equal(privateLicenseResponse.body.error, "Release password required.");
 
       const missingPasswordAllResponse = responseMock();
       await archive.handleReleaseArchiveRequest(
@@ -1811,6 +1867,24 @@ describe("public data and validation boundaries", () => {
       assert.match(passwordResponse.headers["set-cookie"], /Max-Age=60/);
       assert.equal(passwordResponse.headers["cache-control"], "private, no-store");
       assert.equal(passwordResponse.headers.vary, "Cookie");
+
+      const privateLicensePasswordResponse = responseMock();
+      await archive.handleReleaseArchiveRequest(
+        requestMock({
+          method: "GET",
+          url: "/archive/projects/private-project/license/LICENSE",
+          headers: {
+            host: "localhost",
+            "x-download-password": "secret",
+          },
+        }),
+        privateLicensePasswordResponse,
+        env,
+        () => client,
+      );
+      assert.equal(privateLicensePasswordResponse.statusCode, 200);
+      assert.match(privateLicensePasswordResponse.headers["set-cookie"], /HttpOnly/);
+      assert.match(privateLicensePasswordResponse.headers["set-cookie"], /Max-Age=60/);
 
       const passwordAllResponse = responseMock();
       await archive.handleReleaseArchiveRequest(
@@ -1931,8 +2005,10 @@ describe("public data and validation boundaries", () => {
       );
       assert.deepEqual(fetchedUrls, [
         "https://cdn.example/public.zip",
+        "https://cdn.example/LICENSE",
         "https://cdn.example/public.zip",
         "https://cdn.example/private.zip",
+        "https://cdn.example/private-LICENSE",
         "https://cdn.example/latest.zip",
         "https://cdn.example/private.zip",
         "https://cdn.example/latest.zip",

@@ -269,6 +269,7 @@ function stripProjectPassword(value) {
   const hasPassword = typeof stripped.password === "string" &&
     stripped.password.length > 0;
   delete stripped.password;
+  delete stripped.license_url;
   return hasPassword
     ? { ...stripped, has_password: true, password: "********" }
     : { ...stripped, has_password: false };
