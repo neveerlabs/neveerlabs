@@ -691,7 +691,7 @@ function safeStoragePrefix(value: string | null): string | null {
 const commitRecordFields = {
   contributors: ["id", "name", "url"],
   projects: [
-    "id", "name", "visibility", "platform", "description", "framework",
+    "id", "name", "visibility", "platform", "description", "tech_stack",
     "keyword", "primary_media", "media", "url", "password",
     "license_name", "license_file_name", "license_url", "created_at", "completed_at",
     "sort_order", "footer_pin_order", "contributors",
@@ -906,9 +906,9 @@ function isValidCommitRecord(
           record.platform.every((item) =>
             typeof item === "string" && allowedPlatforms.includes(item)
           )))) return false;
-    if ("framework" in record &&
-      record.framework !== null &&
-      !isStringArray(record.framework, 50, 100)) return false;
+    if ("tech_stack" in record &&
+      record.tech_stack !== null &&
+      !isStringArray(record.tech_stack, 50, 100)) return false;
     if ("keyword" in record &&
       record.keyword !== null &&
       !isStringArray(record.keyword, 50, 100)) return false;

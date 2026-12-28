@@ -45,7 +45,7 @@ export interface Project {
   visibility: "public" | "private" | null;
   platform: ProjectPlatform[] | null;
   description: LocalizedText;
-  framework: string[] | null;
+  tech_stack: string[] | null;
   keyword: string[] | null;
   contributors: ProjectContributor[] | null;
   primary_media: string | null;

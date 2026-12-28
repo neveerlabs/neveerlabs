@@ -360,7 +360,7 @@ async function printRecordDetails(table, row, projectNames = new Map()) {
 
   if (table === tableNames.projects) {
     console.log(`  Visibility: ${row.visibility ?? "—"} · Platform: ${row.platform ?? "—"}`);
-    console.log(`  Framework: ${(row.framework ?? []).join(", ") || "—"}`);
+    console.log(`  Tech Stack: ${(row.tech_stack ?? []).join(", ") || "—"}`);
     console.log(`  Keywords: ${(row.keyword ?? []).join(", ") || "—"}`);
     console.log(`  URL: ${row.url || "—"}`);
     console.log(`  Dibuat: ${row.created_at || "—"} · Selesai: ${row.completed_at || "ongoing"}`);
@@ -805,7 +805,7 @@ async function createProject() {
     visibility: await askChoice("Visibility", ["public", "private"], "public"),
     platform: await askChoice("Platform", platformValues, "web"),
     description: await askDescription(),
-    framework: await askStringArray("Framework"),
+    tech_stack: await askStringArray("Tech Stack"),
     keyword: await askStringArray("Keyword"),
     contributors: await chooseContributors(),
     primary_media: null,
@@ -873,7 +873,7 @@ async function editProject(record) {
   while (true) {
     console.log("\nPilih yang ingin diedit:");
     console.log("  1. Nama             2. Visibility       3. Platform");
-    console.log("  4. Deskripsi        5. Framework        6. Keyword");
+    console.log("  4. Deskripsi        5. Tech Stack        6. Keyword");
     console.log("  7. Kontributor      8. Media            9. URL");
     console.log(" 10. Tanggal selesai 11. Urutan tampil    0. Selesai");
     const action = await ask("Aksi: ");
@@ -893,7 +893,7 @@ async function editProject(record) {
         record.description = await askDescription(record.description);
         break;
       case "5":
-        record.framework = await askStringArray("Framework", record.framework);
+        record.tech_stack = await askStringArray("Tech Stack", record.tech_stack);
         break;
       case "6":
         record.keyword = await askStringArray("Keyword", record.keyword);

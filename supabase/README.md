@@ -26,7 +26,7 @@ Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan 
 | `visibility` | Isi `public` atau `private`; keduanya tampil sebagai showcase di daftar proyek dan halaman detail. |
 | `platform` | Isi array JSON berisi satu atau beberapa nilai: `["web","cli"]`. Pilihan: `web`, `mobile application`, `desktop application`, `cli`, atau `other`. |
 | `description` | Isi JSON, misalnya `{"en":"Personal brand website.","zh":"个人品牌网站。"}`. Deskripsi mendukung Markdown/GFM dan HTML yang disanitasi, termasuk CSS inline yang diizinkan. |
-| `framework` | Jika digunakan, isi sebagai array JSON, misalnya `["React","TypeScript"]`. |
+| `tech_stack` | Jika digunakan, isi sebagai array JSON, misalnya `["React","TypeScript"]`. |
 | `keyword` | Jika digunakan, isi sebagai array JSON, misalnya `["portfolio","website"]`. |
 | `contributors` | Kosongkan jika tidak ada, atau isi JSON array seperti `[{"name":"Nama","url":"https://example.com"}]`. `url` opsional dan digunakan sebagai tautan kontak. |
 | `primary_media` | Biarkan kosong jika belum mengunggah gambar/video utama. Jika sudah, isi URL publik medianya. |
@@ -41,7 +41,7 @@ Keepalive mencatat perubahan pada tabel project/contributor melalui trigger dan 
 | `sort_order` | Gunakan nilai bawaan `0`; angka lebih kecil tampil lebih dahulu. |
 | `footer_pin_order` | Biarkan kosong untuk tidak menyematkan proyek. Pengaturan pin tersedia lewat tombol **Pin/Unpin** di editor admin dan dibatasi maksimal lima proyek dengan visibility `public` atau `private`. |
 
-Di Table Editor, kolom `framework` dan `keyword` bertipe `_text`; gunakan format array JSON seperti `["React","TypeScript"]`, bukan `React, TypeScript` atau `{React}`. Untuk kolom JSON, `NULL` huruf besar bukan JSON yang valid: biarkan kolom kosong atau gunakan `null` huruf kecil. Untuk `contributors` tanpa data, gunakan `[]`; setiap item hanya menyimpan `name` dan `url` opsional.
+Di Table Editor, kolom `tech_stack` dan `keyword` bertipe `_text`; gunakan format array JSON seperti `["React","TypeScript"]`, bukan `React, TypeScript` atau `{React}`. Untuk kolom JSON, `NULL` huruf besar bukan JSON yang valid: biarkan kolom kosong atau gunakan `null` huruf kecil. Untuk `contributors` tanpa data, gunakan `[]`; setiap item hanya menyimpan `name` dan `url` opsional.
 
 3. Klik **Queue changes**, lalu konfirmasikan **Save/Apply changes** jika diminta.
 

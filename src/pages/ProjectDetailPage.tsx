@@ -55,7 +55,7 @@ const detailText = {
     allReleases: "View all releases",
     moreReleases: "More releases",
     selectMedia: "Select media",
-    frameworks: "Frameworks",
+    tech_stacks: "Tech Stack",
     keywords: "Keywords",
     contributors: "Contributors",
     showAll: "Show all",
@@ -99,7 +99,7 @@ const detailText = {
     allReleases: "查看所有版本",
     moreReleases: "更多版本",
     selectMedia: "选择媒体",
-    frameworks: "框架",
+    tech_stacks: "技术栈",
     keywords: "关键词",
     contributors: "贡献者",
     showAll: "显示全部",
@@ -149,7 +149,7 @@ function projectDescription(project: Project, language: Language): string {
 }
 
 type ProjectInfoDialogData =
-  | { kind: "keyword" | "framework"; items: string[] }
+  | { kind: "keyword" | "tech_stack"; items: string[] }
   | { kind: "contributors"; items: ProjectContributor[] };
 
 type GalleryItem =
@@ -195,7 +195,7 @@ function hasProjectMetadata(project: Project): boolean {
       project.keyword?.length ||
       project.changelogs.length ||
       project.contributors?.length ||
-      project.framework?.length,
+      project.tech_stack?.length,
   );
 }
 
@@ -592,7 +592,7 @@ function ProjectTag({
   variant = "default",
 }: {
   language: Language;
-  kind: "framework" | "keyword";
+  kind: "tech_stack" | "keyword";
   value: string;
   variant?: "default" | "github" | "gallery";
 }) {
@@ -602,7 +602,7 @@ function ProjectTag({
       : variant === "github"
         ? compactProjectTagClass
         : "rounded-full border border-[#e6e5e3] bg-[#faf9f8] px-2.5 py-1 text-xs text-[#6d6e73] transition-colors hover:border-[#b8b7b4] hover:text-[#1a1918]";
-  if (kind === "framework") {
+  if (kind === "tech_stack") {
     return <span className={className}>{value}</span>;
   }
 
@@ -649,7 +649,7 @@ function CompactProjectTags({
   variant = "github",
 }: {
   items: string[];
-  kind: "framework" | "keyword";
+  kind: "tech_stack" | "keyword";
   language: Language;
   showAllLabel: string;
   onShowAll: () => void;
@@ -1135,19 +1135,19 @@ function ProjectMetadata({
     </section>
   ) : null;
 
-  const frameworksSection = project.framework?.length ? (
+  const tech_stacksSection = project.tech_stack?.length ? (
     <section
       className={`min-w-0 ${
         isGalleryCard && project.keyword?.length ? "mt-1" : ""
       }`}
     >
-      <h3 className={sectionHeadingClass}>{text.frameworks}</h3>
+      <h3 className={sectionHeadingClass}>{text.tech_stacks}</h3>
       <CompactProjectTags
-        items={project.framework}
-        kind="framework"
+        items={project.tech_stack}
+        kind="tech_stack"
         language={language}
-        onShowAll={() => onOpenDialog({ kind: "framework", items: project.framework ?? [] })}
-        showAllLabel={`${text.showAll} ${text.frameworks.toLowerCase()}`}
+        onShowAll={() => onOpenDialog({ kind: "tech_stack", items: project.tech_stack ?? [] })}
+        showAllLabel={`${text.showAll} ${text.tech_stacks.toLowerCase()}`}
         variant={isGalleryCard ? "gallery" : "github"}
       />
     </section>
@@ -1156,7 +1156,7 @@ function ProjectMetadata({
   const hasLeftColumn = Boolean(
     project.url || project.license_name || latestRelease || project.contributors?.length,
   );
-  const hasRightColumn = Boolean(project.keyword?.length || project.framework?.length);
+  const hasRightColumn = Boolean(project.keyword?.length || project.tech_stack?.length);
   const useGalleryColumns =
     isGalleryCard && hasLeftColumn && hasRightColumn;
 
@@ -1196,7 +1196,7 @@ function ProjectMetadata({
             </div>
             <div className="flex min-w-0 flex-col gap-y-0.5">
               {keywordsSection}
-              {frameworksSection}
+              {tech_stacksSection}
             </div>
           </>
         ) : (
@@ -1206,7 +1206,7 @@ function ProjectMetadata({
             {keywordsSection}
             {latestReleaseSection}
             {contributorsSection}
-            {frameworksSection}
+            {tech_stacksSection}
           </>
         )}
       </div>
@@ -2148,8 +2148,8 @@ function ProjectInfoDialog({
   const title =
     dialog.kind === "keyword"
       ? text.keywords
-      : dialog.kind === "framework"
-        ? text.frameworks
+      : dialog.kind === "tech_stack"
+        ? text.tech_stacks
         : text.contributors;
 
   return (

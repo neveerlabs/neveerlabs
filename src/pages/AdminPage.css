@@ -2626,14 +2626,14 @@
   gap: 7px;
 }
 
-.admin-framework-similar-dialog {
+.admin-tech-stack-similar-dialog {
   display: flex;
   width: min(560px, 100%);
   max-height: min(80vh, 760px);
   flex-direction: column;
 }
 
-.admin-framework-similar-options {
+.admin-tech-stack-similar-options {
   display: grid;
   min-height: 0;
   gap: 7px;
@@ -2641,7 +2641,7 @@
   margin: 0 0 14px;
 }
 
-.admin-framework-similar-option {
+.admin-tech-stack-similar-option {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2653,30 +2653,30 @@
   font-size: 11px;
 }
 
-.admin-framework-similar-option > strong {
+.admin-tech-stack-similar-option > strong {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.admin-framework-similar-actions {
+.admin-tech-stack-similar-actions {
   display: flex;
   flex: none;
   gap: 5px;
 }
 
-.admin-framework-similar-actions .admin-button {
+.admin-tech-stack-similar-actions .admin-button {
   min-height: 27px;
   padding-inline: 8px;
   font-size: 10px;
 }
 
-.admin-framework-migration-options {
+.admin-tech-stack-migration-options {
   display: grid;
   gap: 5px;
   margin: -5px 0 14px;
 }
 
-.admin-framework-migration-option {
+.admin-tech-stack-migration-option {
   display: flex;
   min-height: 32px;
   align-items: center;
@@ -2689,7 +2689,7 @@
   font-size: 11px;
 }
 
-.admin-framework-migration-option input {
+.admin-tech-stack-migration-option input {
   accent-color: #536fe8;
 }
 

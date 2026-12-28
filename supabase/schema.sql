@@ -10,7 +10,7 @@ create table if not exists public.projects (
   visibility text null check (visibility in ('public', 'private')),
   platform text[] null,
   description jsonb not null default '{"en": "", "zh": ""}'::jsonb,
-  framework text[] null,
+  tech_stack text[] null,
   keyword text[] null,
   primary_media text null,
   media jsonb not null default '[]'::jsonb,
@@ -125,7 +125,7 @@ where title is null or btrim(title) = '';
 alter table public.project_changelogs
   alter column title set not null;
 alter table public.project_changelogs
-  drop column if exists framework;
+  drop column if exists tech_stack;
 
 create or replace function public.prevent_changelog_project_reassignment()
 returns trigger

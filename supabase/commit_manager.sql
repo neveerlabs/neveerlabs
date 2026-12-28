@@ -16,7 +16,7 @@ declare
   media_value jsonb;
   assets_value jsonb;
   platform_value text[];
-  framework_value text[];
+  tech_stack_value text[];
   keyword_value text[];
   applied jsonb := '[]'::jsonb;
 begin
@@ -232,17 +232,17 @@ begin
         ) then
         raise exception 'The platform must be a supported platform string.';
       end if;
-      if jsonb_typeof(record_data -> 'framework') not in ('array', 'null')
-        and record_data ? 'framework' then
-        raise exception 'The framework field must be a JSON array or null.';
+      if jsonb_typeof(record_data -> 'tech_stack') not in ('array', 'null')
+        and record_data ? 'tech_stack' then
+        raise exception 'The tech_stack field must be a JSON array or null.';
       end if;
-      if jsonb_typeof(record_data -> 'framework') = 'array'
+      if jsonb_typeof(record_data -> 'tech_stack') = 'array'
         and exists (
           select 1
-          from jsonb_array_elements(record_data -> 'framework') as item(value)
+          from jsonb_array_elements(record_data -> 'tech_stack') as item(value)
           where jsonb_typeof(item.value) <> 'string'
         ) then
-        raise exception 'Each framework must be a string.';
+        raise exception 'Each tech_stack must be a string.';
       end if;
       if jsonb_typeof(record_data -> 'keyword') not in ('array', 'null')
         and record_data ? 'keyword' then
@@ -286,18 +286,18 @@ begin
       else
         platform_value := null;
       end if;
-      if record_data -> 'framework' is null
-        or record_data -> 'framework' = 'null'::jsonb then
-        framework_value := null;
+      if record_data -> 'tech_stack' is null
+        or record_data -> 'tech_stack' = 'null'::jsonb then
+        tech_stack_value := null;
       else
-        framework_value := array(
-          select jsonb_array_elements_text(record_data -> 'framework')
+        tech_stack_value := array(
+          select jsonb_array_elements_text(record_data -> 'tech_stack')
         );
       end if;
 
       if operation_name = 'insert' then
         insert into public.projects (
-          id, name, visibility, platform, description, framework, keyword,
+          id, name, visibility, platform, description, tech_stack, keyword,
           primary_media, media, url, password, license_name, license_file_name, license_url,
           created_at, completed_at,
           sort_order, footer_pin_order
@@ -308,7 +308,7 @@ begin
           nullif(record_data ->> 'visibility', ''),
           platform_value,
           description_value,
-          framework_value,
+          tech_stack_value,
           keyword_value,
           nullif(record_data ->> 'primary_media', ''),
           media_value,
@@ -342,7 +342,7 @@ begin
           visibility = nullif(record_data ->> 'visibility', ''),
           platform = platform_value,
           description = description_value,
-          framework = framework_value,
+          tech_stack = tech_stack_value,
           keyword = keyword_value,
           primary_media = nullif(record_data ->> 'primary_media', ''),
           media = media_value,
@@ -428,8 +428,8 @@ begin
       if nullif(btrim(record_data ->> 'version'), '') is null then
         raise exception 'A changelog version is required.';
       end if;
-      if record_data ? 'framework' then
-        raise exception 'Frameworks are stored on projects, not changelogs.';
+      if record_data ? 'tech_stack' then
+        raise exception 'Tech Stacks are stored on projects, not changelogs.';
       end if;
 
       if operation_name = 'insert' then

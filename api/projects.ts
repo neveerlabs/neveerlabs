@@ -29,7 +29,7 @@ const projectListCacheControl =
 const projectDetailCacheControl =
   "no-store, no-cache, must-revalidate";
 const publicProjectColumns =
-  "id,name,visibility,platform,description,framework,keyword,primary_media,media,url,license_name,license_file_name,created_at,completed_at,sort_order,footer_pin_order";
+  "id,name,visibility,platform,description,tech_stack,keyword,primary_media,media,url,license_name,license_file_name,created_at,completed_at,sort_order,footer_pin_order";
 const publicChangelogColumns =
   "id,project_id,title,version,release,description,media,assets,released_at";
 

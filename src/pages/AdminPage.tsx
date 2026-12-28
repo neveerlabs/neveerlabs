@@ -695,7 +695,7 @@ function projectDraft(record?: ProjectRow): ProjectDraft {
     return {
         ...record,
         description: { ...record.description },
-        framework: record.framework,
+        tech_stack: record.tech_stack,
         keyword: record.keyword,
         contributors: record.contributors,
         media: [...(record.media ?? [])],
@@ -707,7 +707,7 @@ function projectDraft(record?: ProjectRow): ProjectDraft {
         visibility: "private",
         platform: ["web"],
         description: { en: "", zh: "" },
-        framework: [],
+        tech_stack: [],
         keyword: [],
         contributors: [],
         primary_media: null,
@@ -1261,15 +1261,15 @@ function ProjectValuePicker({
             ) : deleteSimilarOptions.length > 1 ? (
               <>
                 <p>
-                  Choose which similar framework should replace “{deleteTarget.label}” in every project that uses it.
+                  Choose which similar Tech Stack should replace “{deleteTarget.label}” in every project that uses it.
                 </p>
                 <div
-                  aria-label="Framework migration target"
-                  className="admin-framework-migration-options"
+                  aria-label="Tech Stack migration target"
+                  className="admin-tech-stack-migration-options"
                   role="radiogroup"
                 >
                   {deleteSimilarOptions.map((option) => (
-                    <label className="admin-framework-migration-option" key={option.key}>
+                    <label className="admin-tech-stack-migration-option" key={option.key}>
                       <input
                         checked={deleteReplacement?.key === option.key}
                         name={`${pickerId}-migration-target`}
@@ -1323,19 +1323,19 @@ function ProjectValuePicker({
           <section
             aria-labelledby={similarTitleId}
             aria-modal="true"
-            className="admin-confirm-dialog admin-framework-similar-dialog"
+            className="admin-confirm-dialog admin-tech-stack-similar-dialog"
             ref={actionDialogRef}
             role="dialog"
           >
-            <h2 id={similarTitleId}>Similar frameworks found</h2>
+            <h2 id={similarTitleId}>Similar Tech Stack items found</h2>
             <p>
-              “{similarValue.value}” is similar to these existing frameworks. Choose how to proceed.
+              “{similarValue.value}” is similar to these existing tech stacks. Choose how to proceed.
             </p>
-            <div className="admin-framework-similar-options">
+            <div className="admin-tech-stack-similar-options">
               {similarValue.matches.map((option) => (
-                <div className="admin-framework-similar-option" key={option.key}>
+                <div className="admin-tech-stack-similar-option" key={option.key}>
                   <strong>{option.label}</strong>
-                  <div className="admin-framework-similar-actions">
+                  <div className="admin-tech-stack-similar-actions">
                     <button
                       className="admin-button admin-button-quiet"
                       onClick={() => useSimilarValue(option)}
@@ -2000,8 +2000,8 @@ function ProjectEditor({
   onCreateContributor,
   onRenameKeyword,
   onDeleteKeyword,
-  onRenameFramework,
-  onDeleteFramework,
+  onRenameTechStack,
+  onDeleteTechStack,
 }: {
   initial: ProjectDraft;
   isNew: boolean;
@@ -2013,8 +2013,8 @@ function ProjectEditor({
   onCreateContributor: (name: string, url: string | null) => ProjectContributor;
   onRenameKeyword: (oldValue: string, newValue: string) => string[];
   onDeleteKeyword: (value: string) => string[];
-  onRenameFramework: (oldValue: string, newValue: string) => string[];
-  onDeleteFramework: (value: string, replacement?: string) => string[];
+  onRenameTechStack: (oldValue: string, newValue: string) => string[];
+  onDeleteTechStack: (value: string, replacement?: string) => string[];
 }) {
   const [record, setRecord] = useState<ProjectDraft>(() => structuredClone(initial));
   const [passwordDirty, setPasswordDirty] = useState(false);
@@ -2096,14 +2096,14 @@ function ProjectEditor({
       setLicenseSaving(false);
     }
   };
-  const frameworkOptions = useMemo(
+  const tech_stackOptions = useMemo(
     () => buildProjectValueOptions([
       ...projects
         .filter((project) => project.id !== record.id)
-        .map((project) => project.framework),
-      record.framework,
+        .map((project) => project.tech_stack),
+      record.tech_stack,
     ]),
-    [projects, record.framework, record.id],
+    [projects, record.tech_stack, record.id],
   );
   const keywordOptions = useMemo(
     () => buildProjectValueOptions([
@@ -2211,36 +2211,36 @@ function ProjectEditor({
             <input className="admin-input" value={record.url ?? ""} onChange={(event) => update({ url: event.target.value || null })} placeholder="https://..." />
           </Field>
           <ProjectValuePicker
-            itemName="framework"
+            itemName="tech_stack"
             findSimilar={similarProjectValueOptions}
-            label="Frameworks"
-            onChange={(framework) => update({ framework })}
-            onDelete={(framework) => {
-              const nextFrameworks = onDeleteFramework(framework);
-              setRecord((current) => ({ ...current, framework: nextFrameworks }));
+            label="Tech Stack"
+            onChange={(tech_stack) => update({ tech_stack })}
+            onDelete={(tech_stack) => {
+              const nextTechStacks = onDeleteTechStack(tech_stack);
+              setRecord((current) => ({ ...current, tech_stack: nextTechStacks }));
             }}
-            onDeleteWithReplacement={(framework, replacement) => {
-              const nextFrameworks = onDeleteFramework(framework, replacement);
-              setRecord((current) => ({ ...current, framework: nextFrameworks }));
+            onDeleteWithReplacement={(tech_stack, replacement) => {
+              const nextTechStacks = onDeleteTechStack(tech_stack, replacement);
+              setRecord((current) => ({ ...current, tech_stack: nextTechStacks }));
             }}
-            onReplaceSimilar={(existingFramework, newFramework) => {
-              const nextFrameworks = onRenameFramework(
-                existingFramework,
-                newFramework,
+            onReplaceSimilar={(existingTechStack, newTechStack) => {
+              const nextTechStacks = onRenameTechStack(
+                existingTechStack,
+                newTechStack,
               );
               update({
-                framework: canonicalizeProjectValues(
-                  [...nextFrameworks, newFramework],
-                  frameworkOptions,
+                tech_stack: canonicalizeProjectValues(
+                  [...nextTechStacks, newTechStack],
+                  tech_stackOptions,
                 ),
               });
             }}
             onRename={(oldValue, newValue) => {
-              const nextFrameworks = onRenameFramework(oldValue, newValue);
-              setRecord((current) => ({ ...current, framework: nextFrameworks }));
+              const nextTechStacks = onRenameTechStack(oldValue, newValue);
+              setRecord((current) => ({ ...current, tech_stack: nextTechStacks }));
             }}
-            options={frameworkOptions}
-            selected={record.framework ?? []}
+            options={tech_stackOptions}
+            selected={record.tech_stack ?? []}
           />
           <ProjectValuePicker
             itemName="keyword"
@@ -4965,7 +4965,7 @@ export function AdminPage() {
   };
 
   const updateProjectValueAssignments = (
-    field: "keyword" | "framework",
+    field: "keyword" | "tech_stack",
     transform: (values: string[]) => string[],
   ): string[] => {
     const next = new Map(staged);
@@ -5017,7 +5017,7 @@ export function AdminPage() {
   };
 
   const renameProjectValue = (
-    field: "keyword" | "framework",
+    field: "keyword" | "tech_stack",
     oldValue: string,
     newValue: string,
   ): string[] => {
@@ -5059,7 +5059,7 @@ export function AdminPage() {
   };
 
   const deleteProjectValue = (
-    field: "keyword" | "framework",
+    field: "keyword" | "tech_stack",
     value: string,
   ): string[] => {
     const key = projectValueKey(value);
@@ -5077,12 +5077,12 @@ export function AdminPage() {
     renameProjectValue("keyword", oldValue, newValue);
   const deleteProjectKeyword = (value: string) =>
     deleteProjectValue("keyword", value);
-  const renameProjectFramework = (oldValue: string, newValue: string) =>
-    renameProjectValue("framework", oldValue, newValue);
-  const deleteProjectFramework = (value: string, replacement?: string) =>
+  const renameProjectTechStack = (oldValue: string, newValue: string) =>
+    renameProjectValue("tech_stack", oldValue, newValue);
+  const deleteProjectTechStack = (value: string, replacement?: string) =>
     replacement
-      ? renameProjectValue("framework", value, replacement)
-      : deleteProjectValue("framework", value);
+      ? renameProjectValue("tech_stack", value, replacement)
+      : deleteProjectValue("tech_stack", value);
 
   const reorderProjects = (
     draggedKey: string,
@@ -6667,8 +6667,8 @@ export function AdminPage() {
                     onBrowseMedia={(onPick) => setMediaPicker({ onSelect: onPick, imagesOnly: false })}
                     onRenameKeyword={renameProjectKeyword}
                     onDeleteKeyword={deleteProjectKeyword}
-                    onRenameFramework={renameProjectFramework}
-                    onDeleteFramework={deleteProjectFramework}
+                    onRenameTechStack={renameProjectTechStack}
+                    onDeleteTechStack={deleteProjectTechStack}
                   />
                 ) : editor?.table === "project_changelogs" ? (
                   <ChangelogEditor
