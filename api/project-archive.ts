@@ -39,8 +39,7 @@ export default async function projectArchiveHandler(
       (!version ||
         version.length > 120 ||
         /[\u0000-\u001f\u007f/\\]/.test(version))) ||
-    (type !== "release" && version !== null) ||
-    (type === "license" && !file)
+    (type !== "release" && version !== null)
   ) {
     response.status(400).json({ error: "Invalid project archive request." });
     return;
@@ -49,7 +48,7 @@ export default async function projectArchiveHandler(
   const archivePath = type === "media"
     ? `/projects/${encodeURIComponent(project)}/archive/public/media/${encodeURIComponent(file)}`
     : type === "license"
-      ? `/projects/${encodeURIComponent(project)}/archive/public/license/${encodeURIComponent(file)}`
+      ? `/projects/${encodeURIComponent(project)}/archive/public/license`
     : file === null
       ? `/projects/${encodeURIComponent(project)}/archive/public/release/${encodeURIComponent(version ?? "")}`
       : `/projects/${encodeURIComponent(project)}/archive/public/release/${encodeURIComponent(version ?? "")}/${encodeURIComponent(file)}`;

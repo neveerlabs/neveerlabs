@@ -269,7 +269,6 @@ function stripProjectPassword(value) {
   const hasPassword = typeof stripped.password === "string" &&
     stripped.password.length > 0;
   delete stripped.password;
-  delete stripped.license_url;
   return hasPassword
     ? { ...stripped, has_password: true, password: "********" }
     : { ...stripped, has_password: false };
@@ -1230,6 +1229,9 @@ async function main() {
       }
     }
     if (table === "projects") {
+      if (typeof options["license-file"] === "string") {
+        values.license_content = await readFile(options["license-file"], "utf8");
+      }
       values = await normalizeProjectPassword(values, "insert");
       if (values.contributors !== undefined) {
         values.contributors = await resolveContributorReferences(supabase, values.contributors);
@@ -1307,6 +1309,9 @@ async function main() {
         .from("project_contributors").select("contributor_id").eq("project_id", id).order("position");
       if (assignmentError) throw assignmentError;
       const normalizedValues = await normalizeProjectPassword(values, "update");
+      if (typeof options["license-file"] === "string") {
+        normalizedValues.license_content = await readFile(options["license-file"], "utf8");
+      }
       const record = {
         ...current,
         ...normalizedValues,

@@ -52,8 +52,7 @@ export interface Project {
   media: string[];
   url: string | null;
   license_name?: string | null;
-  license_file_name?: string | null;
-  license_url?: string | null;
+  license_content?: string | null;
   created_at: string;
   completed_at: string | null;
   sort_order: number;

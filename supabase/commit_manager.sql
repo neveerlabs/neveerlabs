@@ -268,6 +268,22 @@ begin
           raise exception 'Footer pin order must be null or an integer from 1 to 5.';
         end if;
       end if;
+      if record_data ? 'license_name'
+        and record_data -> 'license_name' is not null
+        and record_data -> 'license_name' <> 'null'::jsonb
+        and jsonb_typeof(record_data -> 'license_name') <> 'string' then
+        raise exception 'License name must be a string or null.';
+      end if;
+      if record_data ? 'license_content'
+        and record_data -> 'license_content' is not null
+        and record_data -> 'license_content' <> 'null'::jsonb
+        and (
+          jsonb_typeof(record_data -> 'license_content') <> 'string'
+          or length(record_data ->> 'license_content') > 500000
+          or position(chr(0) in record_data ->> 'license_content') > 0
+        ) then
+        raise exception 'License content must be text up to 500000 characters without null bytes.';
+      end if;
 
       if record_data -> 'keyword' is null
         or record_data -> 'keyword' = 'null'::jsonb then
@@ -298,7 +314,7 @@ begin
       if operation_name = 'insert' then
         insert into public.projects (
           id, name, visibility, platform, description, tech_stack, keyword,
-          primary_media, media, url, password, license_name, license_file_name, license_url,
+          primary_media, media, url, password, license_name, license_content,
           created_at, completed_at,
           sort_order, footer_pin_order
         )
@@ -315,8 +331,7 @@ begin
           nullif(record_data ->> 'url', ''),
           nullif(record_data ->> 'password', ''),
           nullif(record_data ->> 'license_name', ''),
-          nullif(record_data ->> 'license_file_name', ''),
-          nullif(record_data ->> 'license_url', ''),
+          record_data ->> 'license_content',
           coalesce(nullif(record_data ->> 'created_at', '')::timestamptz, now()),
           nullif(record_data ->> 'completed_at', '')::timestamptz,
           coalesce(nullif(record_data ->> 'sort_order', '')::integer, 0),
@@ -352,15 +367,10 @@ begin
               then nullif(record_data ->> 'license_name', '')
             else current_project.license_name
           end,
-          license_file_name = case
-            when record_data ? 'license_file_name'
-              then nullif(record_data ->> 'license_file_name', '')
-            else current_project.license_file_name
-          end,
-          license_url = case
-            when record_data ? 'license_url'
-              then nullif(record_data ->> 'license_url', '')
-            else current_project.license_url
+          license_content = case
+            when record_data ? 'license_content'
+              then nullif(record_data ->> 'license_content', '')
+            else current_project.license_content
           end,
           password = case
             when coalesce(

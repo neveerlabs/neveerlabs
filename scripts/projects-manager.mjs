@@ -811,6 +811,8 @@ async function createProject() {
     primary_media: null,
     media: [],
     url: null,
+    license_name: null,
+    license_content: null,
     created_at: new Date().toISOString(),
     completed_at: null,
     sort_order: 0,
@@ -820,6 +822,14 @@ async function createProject() {
     await editProjectMedia(record);
   }
   record.url = await askText("URL proyek (opsional; Enter untuk kosong)", null, { nullable: true });
+  const licenseName = await askText("Nama license (opsional; Enter untuk kosong)", null, { nullable: true });
+  if (licenseName) {
+    const licenseFile = await askText("Path file license lokal (opsional; Enter untuk isi manual)", null, { nullable: true });
+    record.license_name = licenseName;
+    record.license_content = licenseFile
+      ? await readFile(licenseFile, "utf8")
+      : await askText("Isi license (opsional; Enter untuk kosong)", null, { nullable: true });
+  }
   record.sort_order = await askInteger("Urutan tampil", 0);
   stageRecord(tableNames.projects, "insert", record);
 }
@@ -875,7 +885,8 @@ async function editProject(record) {
     console.log("  1. Nama             2. Visibility       3. Platform");
     console.log("  4. Deskripsi        5. Tech Stack        6. Keyword");
     console.log("  7. Kontributor      8. Media            9. URL");
-    console.log(" 10. Tanggal selesai 11. Urutan tampil    0. Selesai");
+    console.log(" 10. Tanggal selesai 11. Urutan tampil 12. License");
+    console.log("  0. Selesai");
     const action = await ask("Aksi: ");
     switch (action) {
       case "0":
@@ -913,6 +924,20 @@ async function editProject(record) {
       case "11":
         record.sort_order = await askInteger("Urutan tampil", record.sort_order);
         break;
+      case "12": {
+        const licenseName = await askText("Nama license (ketik null untuk hapus)", record.license_name, { nullable: true });
+        if (!licenseName) {
+          record.license_name = null;
+          record.license_content = null;
+        } else {
+          const licenseFile = await askText("Path file license lokal (Enter untuk isi manual)", null, { nullable: true });
+          record.license_name = licenseName;
+          record.license_content = licenseFile
+            ? await readFile(licenseFile, "utf8")
+            : await askText("Isi license", record.license_content, { nullable: true });
+        }
+        break;
+      }
       default:
         console.log("Kolom tidak dikenal.");
     }

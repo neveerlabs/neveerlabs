@@ -957,7 +957,7 @@ function ProjectMetadata({
 
   if (!hasProjectMetadata(project)) return null;
 
-  const licenseSection = project.license_name && project.license_file_name ? (
+  const licenseSection = project.license_name ? (
     <section className="min-w-0">
       <h3 className={sectionHeadingClass}>{language === "zh" ? "许可证" : "License"}</h3>
       <button
@@ -965,8 +965,8 @@ function ProjectMetadata({
           isGalleryCard ? "text-xs" : "text-[13px]"
         }`}
         onClick={() => {
-          const href = `/archive/projects/${encodeURIComponent(projectSlug(project.name))}/license/${encodeURIComponent(project.license_file_name ?? "LICENSE")}`;
-          onDownloadLicense(href, project.license_file_name ?? "LICENSE");
+          const href = `/archive/projects/${encodeURIComponent(projectSlug(project.name))}/license`;
+          onDownloadLicense(href, "LICENSE");
         }}
         type="button"
       >

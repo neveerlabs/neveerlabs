@@ -2020,9 +2020,7 @@ function ProjectEditor({
   const [passwordDirty, setPasswordDirty] = useState(false);
   const [licenseDialogOpen, setLicenseDialogOpen] = useState(false);
   const [licenseNameInput, setLicenseNameInput] = useState(record.license_name ?? "");
-  const [licenseTextInput, setLicenseTextInput] = useState("");
-  const [licenseFileInput, setLicenseFileInput] = useState<File | null>(null);
-  const [licenseSaving, setLicenseSaving] = useState(false);
+  const [licenseTextInput, setLicenseTextInput] = useState(record.license_content ?? "");
   const [licenseError, setLicenseError] = useState("");
   const update = (patch: Partial<ProjectDraft>) => {
     const next = { ...record, ...patch };
@@ -2031,70 +2029,20 @@ function ProjectEditor({
   };
   const updateDescription = (language: Language, value: string) =>
     update({ description: { ...record.description, [language]: value } });
-  const saveLicense = async () => {
+  const saveLicense = () => {
     if (!licenseNameInput.trim()) {
       setLicenseError("License name is required.");
       return;
     }
-    const file = licenseFileInput;
-    if (!file && !licenseTextInput.trim()) {
+    if (!licenseTextInput.trim()) {
       setLicenseError("Upload a license file or enter license text.");
       return;
     }
-    if (file && file.name !== "LICENSE" &&
-      !/\.txt$/i.test(file.name)) {
-      setLicenseError("License file must be named LICENSE or end in .txt.");
-      return;
-    }
-    setLicenseSaving(true);
-    setLicenseError("");
-    try {
-      const licenseFile = file ?? new File(
-        [licenseTextInput],
-        "LICENSE",
-        { type: "text/plain" },
-      );
-      const presign = await adminRequest<{
-        objectKey: string;
-        uploadUrl: string;
-        method: string;
-        headers: Record<string, string>;
-      }>("/api/release/presign", {
-        method: "POST",
-        body: {
-          filename: licenseFile.name,
-          contentType: "text/plain",
-          sizeBytes: licenseFile.size,
-        },
-      });
-      const upload = await fetch(presign.uploadUrl, {
-        method: presign.method,
-        headers: presign.headers,
-        body: licenseFile,
-      });
-      if (!upload.ok) throw new Error("License upload failed.");
-      const verified = await adminRequest<{
-        url: string;
-      }>("/api/release/verify", {
-        method: "POST",
-        body: {
-          objectKey: presign.objectKey,
-          name: licenseFile.name,
-          contentType: "text/plain",
-          size: licenseFile.size,
-        },
-      });
-      update({
-        license_name: licenseNameInput.trim(),
-        license_file_name: licenseFile.name,
-        license_url: verified.url,
-      });
-      setLicenseDialogOpen(false);
-    } catch (caught) {
-      setLicenseError(caught instanceof Error ? caught.message : "Unable to save license.");
-    } finally {
-      setLicenseSaving(false);
-    }
+    update({
+      license_name: licenseNameInput.trim(),
+      license_content: licenseTextInput,
+    });
+    setLicenseDialogOpen(false);
   };
   const tech_stackOptions = useMemo(
     () => buildProjectValueOptions([
@@ -2314,8 +2262,7 @@ function ProjectEditor({
               className="admin-button admin-button-danger"
               onClick={() => update({
                 license_name: null,
-                license_file_name: null,
-                license_url: null,
+                license_content: null,
               })}
               type="button"
             >
@@ -2355,7 +2302,19 @@ function ProjectEditor({
               <input
                 accept=".txt,text/plain,LICENSE"
                 type="file"
-                onChange={(event) => setLicenseFileInput(event.target.files?.[0] ?? null)}
+                onChange={(event) => {
+                  const file = event.target.files?.[0] ?? null;
+                  if (!file) return;
+                  void file.text().then((text) => {
+                    setLicenseTextInput(text);
+                    if (!licenseNameInput.trim()) {
+                      const name = file.name === "LICENSE"
+                        ? "LICENSE"
+                        : file.name.replace(/\.txt$/i, "");
+                      setLicenseNameInput(name);
+                    }
+                  }).catch(() => setLicenseError("Unable to read license file."));
+                }}
               />
             </label>
             <label className="admin-field">
@@ -2378,8 +2337,7 @@ function ProjectEditor({
               </button>
               <button
                 className="admin-button admin-button-primary"
-                disabled={licenseSaving}
-                onClick={() => void saveLicense()}
+                onClick={saveLicense}
                 type="button"
               >
                 Save license

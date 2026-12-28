@@ -805,8 +805,7 @@ describe("admin request security", () => {
         name: "Safe project",
         visibility: "public",
         license_name: "MIT License",
-        license_file_name: "LICENSE",
-        license_url: "https://cdn.example/license/LICENSE",
+        license_content: "MIT license text\n",
       },
     }), true);
     assert.equal(admin.isAllowedCommitChange({
@@ -816,7 +815,7 @@ describe("admin request security", () => {
         id,
         name: "Safe project",
         license_name: "MIT License",
-        license_file_name: "../LICENSE",
+        license_content: "bad\u0000text",
       },
     }), false);
     assert.equal(admin.isAllowedCommitChange({
@@ -1409,6 +1408,8 @@ describe("public data and validation boundaries", () => {
         visibility: "public",
         footer_pin_order: 1,
         description: { en: "", zh: "" },
+        license_name: "MIT License",
+        license_content: "secret license text",
       },
       {
         id: "private-id",
@@ -1440,6 +1441,10 @@ describe("public data and validation boundaries", () => {
       listResponse.body.map((project) => project.name),
       ["Public", "Private Project"],
     );
+    assert.equal("license_content" in listResponse.body[0], false);
+    assert.equal("license_file_name" in listResponse.body[0], false);
+    assert.equal("license_url" in listResponse.body[0], false);
+    assert.equal(listResponse.body[0].license_name, "MIT License");
 
     const pinnedResponse = responseMock();
     await projects.handleProjectsRequest(
@@ -1688,16 +1693,14 @@ describe("public data and validation boundaries", () => {
         name: "Public Project",
         visibility: "public",
         license_name: "MIT License",
-        license_file_name: "LICENSE",
-        license_url: "https://cdn.example/LICENSE",
+        license_content: "MIT license text\n",
       }, {
         id: "private-project-id",
         name: "Private Project",
         visibility: "private",
         password: hash,
         license_name: "MIT License",
-        license_file_name: "LICENSE",
-        license_url: "https://cdn.example/private-LICENSE",
+        license_content: "private license text\n",
       }, {
         id: "unconfigured-project-id",
         name: "Unconfigured Project",
@@ -1758,7 +1761,7 @@ describe("public data and validation boundaries", () => {
       await archive.handleReleaseArchiveRequest(
         requestMock({
           method: "GET",
-          url: "/archive/projects/public-project/license/LICENSE",
+          url: "/archive/projects/public-project/license",
           headers: { host: "localhost" },
         }),
         publicLicenseResponse,
@@ -1766,7 +1769,15 @@ describe("public data and validation boundaries", () => {
         () => client,
       );
       assert.equal(publicLicenseResponse.statusCode, 200);
-      assert.equal(publicLicenseResponse.headers["content-type"], "text/plain");
+      assert.equal(publicLicenseResponse.headers["content-type"], "text/plain; charset=utf-8");
+      assert.equal(
+        new TextDecoder().decode(publicLicenseResponse.body),
+        "MIT license text\n",
+      );
+      assert.match(
+        publicLicenseResponse.headers["content-disposition"],
+        /filename="LICENSE"/,
+      );
 
       const publicAllResponse = responseMock();
       await archive.handleReleaseArchiveRequest(
@@ -1806,7 +1817,7 @@ describe("public data and validation boundaries", () => {
       await archive.handleReleaseArchiveRequest(
         requestMock({
           method: "GET",
-          url: "/archive/projects/private-project/license/LICENSE",
+          url: "/archive/projects/private-project/license",
           headers: { host: "localhost" },
         }),
         privateLicenseResponse,
@@ -1872,7 +1883,7 @@ describe("public data and validation boundaries", () => {
       await archive.handleReleaseArchiveRequest(
         requestMock({
           method: "GET",
-          url: "/archive/projects/private-project/license/LICENSE",
+          url: "/archive/projects/private-project/license",
           headers: {
             host: "localhost",
             "x-download-password": "secret",
@@ -1885,6 +1896,10 @@ describe("public data and validation boundaries", () => {
       assert.equal(privateLicensePasswordResponse.statusCode, 200);
       assert.match(privateLicensePasswordResponse.headers["set-cookie"], /HttpOnly/);
       assert.match(privateLicensePasswordResponse.headers["set-cookie"], /Max-Age=60/);
+      assert.equal(
+        new TextDecoder().decode(privateLicensePasswordResponse.body),
+        "private license text\n",
+      );
 
       const passwordAllResponse = responseMock();
       await archive.handleReleaseArchiveRequest(
@@ -2005,10 +2020,8 @@ describe("public data and validation boundaries", () => {
       );
       assert.deepEqual(fetchedUrls, [
         "https://cdn.example/public.zip",
-        "https://cdn.example/LICENSE",
         "https://cdn.example/public.zip",
         "https://cdn.example/private.zip",
-        "https://cdn.example/private-LICENSE",
         "https://cdn.example/latest.zip",
         "https://cdn.example/private.zip",
         "https://cdn.example/latest.zip",
