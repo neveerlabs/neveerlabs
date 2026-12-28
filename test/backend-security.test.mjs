@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import JSZip from "jszip";
 import { after, describe, it } from "node:test";
 import { createServer } from "vite";
@@ -315,6 +316,18 @@ function vercelRewriteRequest(
 }
 
 describe("admin request security", () => {
+  it("keeps commit_manager license validation PostgreSQL-safe", async () => {
+    const sql = await readFile(
+      new URL("../supabase/commit_manager.sql", import.meta.url),
+      "utf8",
+    );
+    assert.match(sql, /license_name/);
+    assert.match(sql, /license_content/);
+    assert.equal(sql.includes("chr(0)"), false);
+    assert.equal(sql.includes("license_file_name"), false);
+    assert.equal(sql.includes("license_url"), false);
+  });
+
   it("throttles database activity tracking and does not await or propagate failures", async () => {
     let resolveRpc;
     let rpcCount = 0;

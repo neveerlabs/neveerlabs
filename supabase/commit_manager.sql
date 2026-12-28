@@ -280,9 +280,8 @@ begin
         and (
           jsonb_typeof(record_data -> 'license_content') <> 'string'
           or length(record_data ->> 'license_content') > 500000
-          or position(chr(0) in record_data ->> 'license_content') > 0
         ) then
-        raise exception 'License content must be text up to 500000 characters without null bytes.';
+        raise exception 'License content must be text up to 500000 characters.';
       end if;
 
       if record_data -> 'keyword' is null
@@ -331,7 +330,7 @@ begin
           nullif(record_data ->> 'url', ''),
           nullif(record_data ->> 'password', ''),
           nullif(record_data ->> 'license_name', ''),
-          record_data ->> 'license_content',
+          nullif(record_data ->> 'license_content', ''),
           coalesce(nullif(record_data ->> 'created_at', '')::timestamptz, now()),
           nullif(record_data ->> 'completed_at', '')::timestamptz,
           coalesce(nullif(record_data ->> 'sort_order', '')::integer, 0),
