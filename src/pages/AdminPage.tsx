@@ -2253,7 +2253,11 @@ function ProjectEditor({
             <span className="admin-license-name">{record.license_name}</span>
             <button
               className="admin-button admin-button-quiet"
-              onClick={() => setLicenseDialogOpen(true)}
+              onClick={() => {
+                setLicenseNameInput(record.license_name ?? "");
+                setLicenseTextInput(record.license_content ?? "");
+                setLicenseDialogOpen(true);
+              }}
               type="button"
             >
               Change
@@ -2272,7 +2276,11 @@ function ProjectEditor({
         ) : (
           <button
             className="admin-button admin-button-quiet"
-            onClick={() => setLicenseDialogOpen(true)}
+            onClick={() => {
+              setLicenseNameInput(record.license_name ?? "");
+              setLicenseTextInput(record.license_content ?? "");
+              setLicenseDialogOpen(true);
+            }}
             type="button"
           >
             Add license
@@ -3179,7 +3187,8 @@ function readSessionJson<T>(key: string): T | null {
 }
 
 function readAdminWorkspaceSnapshot(): AdminWorkspaceSnapshot | null {
-  return readSessionJson<AdminWorkspaceSnapshot>(ADMIN_WORKSPACE_STORAGE_KEY);
+  const snapshot = readSessionJson<AdminWorkspaceSnapshot>(ADMIN_WORKSPACE_STORAGE_KEY);
+  return snapshot ? stripProjectPasswordFromSnapshot(snapshot) : null;
 }
 
 function stripProjectPasswordFromSnapshot(
@@ -3191,6 +3200,8 @@ function stripProjectPasswordFromSnapshot(
         record: (() => {
           const record = { ...snapshot.editor.record };
           delete record.password;
+          delete (record as Record<string, unknown>).license_file_name;
+          delete (record as Record<string, unknown>).license_url;
           return record;
         })(),
       }
@@ -3199,6 +3210,8 @@ function stripProjectPasswordFromSnapshot(
     if (change.table !== "projects" || !change.record) return [key, change];
     const record = { ...(change.record as ProjectDraft) };
     delete record.password;
+    delete (record as Record<string, unknown>).license_file_name;
+    delete (record as Record<string, unknown>).license_url;
     return [key, { ...change, record }];
   });
   return { ...snapshot, editor, staged };
@@ -5599,8 +5612,19 @@ export function AdminPage() {
     setNotice("");
     const changes = [...staged.values()].map((change) => {
       if (change.table !== "projects" || !change.record) return change;
-      const record = { ...(change.record as ProjectDraft) };
+      const record = { ...(change.record as ProjectDraft) } as ProjectDraft & {
+        license_file_name?: unknown;
+        license_url?: unknown;
+      };
       delete record.has_password;
+      delete record.license_file_name;
+      delete record.license_url;
+      if (record.license_name == null || record.license_name === "") {
+        record.license_content = null;
+      }
+      if (record.license_content == null || record.license_content === "") {
+        record.license_name = null;
+      }
       return { ...change, record };
     });
     const pathsRemovedFromProjects = removedProjectStoragePaths(

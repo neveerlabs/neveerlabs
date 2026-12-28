@@ -67,6 +67,16 @@ async function normalizeProjectChanges(changes: unknown[]): Promise<unknown[]> {
     if (!record || typeof record !== "object" || Array.isArray(record)) return change;
 
     const project = { ...(record as Record<string, unknown>) };
+    delete project.license_file_name;
+    delete project.license_url;
+    const licenseName = project.license_name;
+    const licenseContent = project.license_content;
+    if (licenseName === null || licenseName === undefined || licenseName === "") {
+      project.license_content = null;
+    }
+    if (licenseContent === null || licenseContent === undefined || licenseContent === "") {
+      project.license_name = null;
+    }
     const visibility = project.visibility;
     const password = project.password;
     if (visibility === "public" || visibility === null) {
@@ -990,7 +1000,9 @@ export function isAllowedCommitChange(value: unknown): boolean {
     return false;
   }
   const record = change.record as Record<string, unknown>;
-  const allowedFields = commitRecordFields[change.table as keyof typeof commitRecordFields];
+  const allowedFields = change.table === "projects"
+    ? [...commitRecordFields.projects, "license_file_name", "license_url"]
+    : commitRecordFields[change.table as keyof typeof commitRecordFields];
   if (
     !hasOnlyKeys(record, allowedFields) ||
     !isValidCommitRecord(change.table as keyof typeof commitRecordFields, record)
@@ -1543,6 +1555,19 @@ export async function handleAdminRequest(
         if (isPrivatePasswordCommitError(error)) {
           throw new RequestBodyError(
             "Private projects need a download password",
+            400,
+          );
+        }
+        const rpcMessage =
+          error && typeof error === "object" &&
+          typeof (error as { message?: unknown }).message === "string"
+            ? (error as { message: string }).message
+            : "";
+        if (/license/i.test(rpcMessage)) {
+          throw new RequestBodyError(
+            rpcMessage.includes("License")
+              ? rpcMessage
+              : "Project license data was rejected.",
             400,
           );
         }

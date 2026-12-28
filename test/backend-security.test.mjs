@@ -1100,6 +1100,82 @@ describe("admin request security", () => {
     assert.equal("password" in rpcCall.args.p_changes[0].record, false);
   });
 
+  it("drops legacy license fields and normalizes license pairs", async () => {
+    const cookie = await adminSessionCookie();
+    const calls = [];
+    const client = fakeClient({}, calls);
+    const response = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/commit",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          cookie,
+          "content-type": "application/json",
+        },
+        body: {
+          changes: [{
+            table: "projects",
+            operation: "update",
+            record: {
+              id: "550e8400-e29b-41d4-a716-446655440000",
+              name: "Safe project",
+              license_name: "MIT License",
+              license_content: "line 1\nline 2\r\n\tindented",
+              license_file_name: "LICENSE",
+              license_url: "https://cdn.example/legacy",
+            },
+          }],
+          mediaPathsToDelete: [],
+        },
+      }),
+      response,
+      env,
+      () => client,
+    );
+    assert.equal(response.statusCode, 200);
+    const rpcCall = calls.find((call) =>
+      call.method === "rpc" && call.name === "apply_projects_commit",
+    );
+    const record = rpcCall.args.p_changes[0].record;
+    assert.equal("license_file_name" in record, false);
+    assert.equal("license_url" in record, false);
+    assert.equal(record.license_content.includes("\n"), true);
+
+    const deleteLicenseResponse = responseMock();
+    await admin.handleAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/admin/commit",
+        headers: {
+          host: "localhost:5173",
+          origin: "http://localhost:5173",
+          cookie,
+          "content-type": "application/json",
+        },
+        body: {
+          changes: [{
+            table: "projects",
+            operation: "update",
+            record: {
+              id: "550e8400-e29b-41d4-a716-446655440000",
+              name: "Safe project",
+              license_name: null,
+              license_content: null,
+            },
+          }],
+          mediaPathsToDelete: [],
+        },
+      }),
+      deleteLicenseResponse,
+      env,
+      () => client,
+    );
+    assert.equal(deleteLicenseResponse.statusCode, 200);
+  });
+
   it("returns explicit client errors for malformed and oversized JSON", async () => {
     await assert.rejects(
       admin.readJsonBody(requestMock({ body: "{" })),
