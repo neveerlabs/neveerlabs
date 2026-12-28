@@ -1867,6 +1867,10 @@ describe("public data and validation boundaries", () => {
         publicLicenseResponse.headers["content-disposition"],
         /filename="LICENSE"/,
       );
+      assert.doesNotMatch(
+        publicLicenseResponse.headers["content-disposition"],
+        /LICENSE\.txt/i,
+      );
 
       const publicAllResponse = responseMock();
       await archive.handleReleaseArchiveRequest(

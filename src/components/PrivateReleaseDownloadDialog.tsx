@@ -65,6 +65,18 @@ function sameOriginReleasePath(href: string): string {
   return `${url.pathname}${url.search}`;
 }
 
+function normalizedDownloadFileName(href: string, fileName: string): string {
+  try {
+    const pathname = new URL(sameOriginReleasePath(href), window.location.origin).pathname;
+    if (/^\/archive\/projects\/[^/]+\/license(?:\/[^/]+)?\/?$/u.test(pathname)) {
+      return "LICENSE";
+    }
+  } catch {
+    // Preserve the caller-provided name if href cannot be parsed.
+  }
+  return fileName;
+}
+
 export function isReleaseDownloadHref(href: string): boolean {
   try {
     const pathname = new URL(sameOriginReleasePath(href), window.location.origin).pathname;
@@ -115,11 +127,17 @@ export function useReleaseDownload(language: Language) {
     try {
       const response = await fetch(sameOriginReleasePath(href), { signal });
       if (response.ok) {
-        await downloadResponse(response, fileName);
+        await downloadResponse(
+          response,
+          normalizedDownloadFileName(href, fileName),
+        );
         return true;
       }
       if (isPrivate && response.status === 401) {
-        pending.current = { href, fileName };
+        pending.current = {
+          href,
+          fileName: normalizedDownloadFileName(href, fileName),
+        };
         setOpen(true);
         return false;
       }
