@@ -843,7 +843,9 @@ function getRecentProjectReleases(projects: Project[]) {
   const seenProjects = new Set<string>();
 
   return projects
-    .filter((project) => project.visibility === "public")
+    .filter((project) =>
+      project.visibility === "public" || project.visibility === "private",
+    )
     .flatMap((project) =>
       project.changelogs
         .map((changelog) => ({
