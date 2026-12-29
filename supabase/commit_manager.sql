@@ -376,10 +376,11 @@ begin
               record_data ->> 'visibility',
               current_project.visibility
             ) = 'private'
-              then coalesce(
-                nullif(record_data ->> 'password', ''),
-                current_project.password
-              )
+              then case
+                when record_data ? 'password'
+                  then nullif(record_data ->> 'password', '')
+                else current_project.password
+              end
             else nullif(record_data ->> 'password', '')
           end,
           completed_at = nullif(record_data ->> 'completed_at', '')::timestamptz,

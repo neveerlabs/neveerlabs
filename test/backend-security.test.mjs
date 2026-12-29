@@ -15,7 +15,7 @@ const vite = await createServer({
 
 after(async () => vite.close());
 
-const [admin, blog, security, projects, projectPreview, archive, adminApi, databaseActivity, projectSlug, projectPassword] = await Promise.all([
+const [admin, blog, security, projects, projectPreview, archive, adminApi, databaseActivity, projectSlug, projectPassword, validation] = await Promise.all([
   vite.ssrLoadModule("/src/server/admin-handler.ts"),
   vite.ssrLoadModule("/src/server/blog-handler.ts"),
   vite.ssrLoadModule("/src/server/security.ts"),
@@ -26,6 +26,7 @@ const [admin, blog, security, projects, projectPreview, archive, adminApi, datab
   vite.ssrLoadModule("/src/server/database-activity.ts"),
   vite.ssrLoadModule("/src/utils/projectSlug.ts"),
   vite.ssrLoadModule("/src/server/project-password-core.mjs"),
+  vite.ssrLoadModule("/src/server/admin-validation-core.mjs"),
 ]);
 
 function responseMock() {
@@ -326,6 +327,87 @@ describe("admin request security", () => {
     assert.equal(sql.includes("chr(0)"), false);
     assert.equal(sql.includes("license_file_name"), false);
     assert.equal(sql.includes("license_url"), false);
+  });
+
+  it("uses safe CLI password and license normalization", async () => {
+    const cli = await readFile(
+      new URL("../scripts/admin-cli.mjs", import.meta.url),
+      "utf8",
+    );
+    const projectsManager = await readFile(
+      new URL("../scripts/projects-manager.mjs", import.meta.url),
+      "utf8",
+    );
+    assert.match(cli, /normalized\.password = null/);
+    assert.match(cli, /normalized\.license_content = null/);
+    assert.match(cli, /delete normalized\.password/);
+    assert.match(cli, /has_license_content/);
+    assert.ok(cli.includes("[redacted]"));
+    assert.match(projectsManager, /hashProjectPassword/);
+    assert.match(projectsManager, /normalizeProjectManagerLicense/);
+  });
+
+  it("validates project, changelog, contributor, blog, and storage records", () => {
+    assert.doesNotThrow(() => validation.validateProjectRecord({
+      name: "Safe project",
+      visibility: "public",
+      platform: ["web"],
+      description: { en: "English", zh: "中文" },
+      tech_stack: ["React"],
+      keyword: ["portfolio"],
+      primary_media: "https://cdn.example/cover.png",
+      media: ["https://cdn.example/gallery.png"],
+      url: "https://example.com",
+      sort_order: 1,
+      footer_pin_order: 1,
+      license_name: "MIT",
+      license_content: "line 1\nline 2\r\n\ttext",
+    }, "insert"));
+    assert.throws(
+      () => validation.validateProjectRecord({
+        name: "Bad",
+        visibility: "public",
+        license_name: "MIT",
+        license_content: "bad\u0000text",
+      }, "update"),
+      /null bytes/,
+    );
+    assert.doesNotThrow(() => validation.validateChangelogRecord({
+      project_id: "550e8400-e29b-41d4-a716-446655440000",
+      title: "Release",
+      version: "v1",
+      release: "latest",
+      description: { en: "English", zh: "中文" },
+      media: [],
+      assets: [],
+      contributors: [],
+      released_at: "2026-12-30T00:00:00Z",
+    }, "insert"));
+    assert.throws(
+      () => validation.validateContributorRecord({
+        name: "Bad",
+        url: "http://localhost/private",
+      }, "insert"),
+      /URL/,
+    );
+    assert.doesNotThrow(() => validation.validateBlogRecord({
+      slug: "safe-post",
+      title: { en: "Title", zh: "标题" },
+      excerpt: { en: "", zh: "" },
+      content: { en: "Body", zh: "正文" },
+      tags: ["news"],
+      cover_image: null,
+      status: "draft",
+      featured: false,
+      published_at: null,
+    }));
+    assert.doesNotThrow(() => validation.validateStorageUpload({
+      target: "release",
+      fileName: "release.zip",
+      size: 1024,
+      contentType: "application/zip",
+      key: "release/2026/release.zip",
+    }));
   });
 
   it("throttles database activity tracking and does not await or propagate failures", async () => {
@@ -1073,7 +1155,7 @@ describe("admin request security", () => {
     assert.equal("password" in rpcCall.args.p_changes[0].record, false);
   });
 
-  it("does not clear a private project password when update sends null", async () => {
+  it("clears a private project password when update sends null", async () => {
     const cookie = await adminSessionCookie();
     const calls = [];
     const client = fakeClient({}, calls);
@@ -1110,7 +1192,7 @@ describe("admin request security", () => {
     const rpcCall = calls.find((call) =>
       call.method === "rpc" && call.name === "apply_projects_commit",
     );
-    assert.equal("password" in rpcCall.args.p_changes[0].record, false);
+    assert.equal(rpcCall.args.p_changes[0].record.password, null);
   });
 
   it("drops legacy license fields and normalizes license pairs", async () => {

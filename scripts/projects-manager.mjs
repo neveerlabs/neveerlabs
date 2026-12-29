@@ -5,6 +5,14 @@ import { homedir } from "node:os";
 import { basename, extname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
+import { hashProjectPassword } from "../src/server/project-password-core.mjs";
+import {
+  validateProjectRecord,
+  validateChangelogRecord,
+  validateContributorRecord,
+  validateBlogRecord,
+  validateStorageUpload,
+} from "../src/server/admin-validation-core.mjs";
 
 const supabaseUrl = process.env.SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -65,7 +73,25 @@ async function ask(prompt, { trim = true } = {}) {
 }
 
 function reportError(error) {
-  return error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error ? error.message : String(error);
+  if (/Private projects need a download password/i.test(message)) {
+    return "Project private membutuhkan password download.";
+  }
+  if (/license_name|license_content|license/i.test(message)) {
+    return "Data license tidak valid. Periksa nama license dan isi teks.";
+  }
+  if (/PGRST202|apply_projects_commit/i.test(message)) {
+    return "Fungsi commit belum tersedia. Jalankan supabase/commit_manager.sql di Supabase SQL Editor.";
+  }
+  if (/duplicate|version.*exist|already exists/i.test(message)) {
+    return "Versi changelog duplikat untuk project ini.";
+  }
+  if (/platform/i.test(message)) return "Platform project tidak valid.";
+  if (/tech_stack/i.test(message)) return "Tech stack harus berupa array string.";
+  if (/keyword/i.test(message)) return "Keyword harus berupa array string.";
+  if (/sort_order/i.test(message)) return "Urutan tampil project tidak valid.";
+  if (/footer_pin_order/i.test(message)) return "Posisi pin footer tidak valid.";
+  return message;
 }
 
 function stageKey(table, id) {
@@ -795,6 +821,76 @@ async function editProjectMedia(record) {
   }
 }
 
+function isPasswordSentinel(value) {
+  return typeof value === "string" &&
+    ["********", "••••••••", "••••••••••••", "[set]"].includes(value);
+}
+
+async function normalizeProjectManagerPassword(record, operation) {
+  const normalized = { ...record };
+  const password = normalized.password;
+  if (normalized.visibility === "public" || normalized.visibility === null) {
+    normalized.password = null;
+  } else if (normalized.visibility === "private") {
+    if (isPasswordSentinel(password)) {
+      if (operation === "insert") throw new Error("A private project requires a download password.");
+      delete normalized.password;
+    } else if (typeof password === "string" && password.length > 0) {
+      normalized.password = await hashProjectPassword(password);
+    } else if (password === null) {
+      if (operation === "insert") throw new Error("A private project requires a download password.");
+      normalized.password = null;
+    } else if (password === "" || password === undefined) {
+      if (operation === "insert") throw new Error("A private project requires a download password.");
+      delete normalized.password;
+    }
+  }
+  return normalized;
+}
+
+function normalizeProjectManagerLicense(record) {
+  const normalized = { ...record };
+  delete normalized.license_file_name;
+  delete normalized.license_url;
+  const name = normalized.license_name;
+  const content = normalized.license_content;
+  if (typeof name === "string") {
+    const trimmedName = name.trim();
+    if (trimmedName.length > 160) throw new Error("License name exceeds 160 characters.");
+    if (/[\u0000-\u001f\u007f]/.test(trimmedName)) {
+      throw new Error("License name cannot contain control characters.");
+    }
+    normalized.license_name = trimmedName;
+  } else if (name === null || name === undefined || name === "") {
+    normalized.license_name = null;
+  } else {
+    throw new Error("License name must be a string or null.");
+  }
+  if (typeof content === "string") {
+    if (content.includes("\u0000")) throw new Error("License content cannot contain null bytes.");
+    if (content.length > 500_000) throw new Error("License content exceeds 500000 characters.");
+  } else if (content === null || content === undefined) {
+    normalized.license_content = null;
+  } else {
+    throw new Error("License content must be a string or null.");
+  }
+  if (
+    normalized.license_name === null ||
+    typeof normalized.license_content !== "string" ||
+    normalized.license_content.length === 0
+  ) {
+    normalized.license_name = null;
+    normalized.license_content = null;
+  }
+  return normalized;
+}
+
+async function normalizeProjectManagerRecord(record, operation) {
+  let normalized = await normalizeProjectManagerPassword(record, operation);
+  normalized = normalizeProjectManagerLicense(normalized);
+  return normalized;
+}
+
 async function createProject() {
   const name = await ask("Nama proyek (harus unik): ");
   if (!name) throw new Error("Nama proyek tidak boleh kosong.");
@@ -817,6 +913,17 @@ async function createProject() {
     completed_at: null,
     sort_order: 0,
   };
+
+  if (record.visibility === "private") {
+    while (true) {
+      const password = await askText("Password project private (wajib)");
+      if (typeof password === "string" && password.length > 0) {
+        record.password = password;
+        break;
+      }
+      console.log("Password project private wajib diisi.");
+    }
+  }
 
   if ((await ask("Atur media sekarang? [y/N]: ")).toLowerCase() === "y") {
     await editProjectMedia(record);
@@ -886,6 +993,7 @@ async function editProject(record) {
     console.log("  4. Deskripsi        5. Tech Stack        6. Keyword");
     console.log("  7. Kontributor      8. Media            9. URL");
     console.log(" 10. Tanggal selesai 11. Urutan tampil 12. License");
+    console.log(" 13. Password private");
     console.log("  0. Selesai");
     const action = await ask("Aksi: ");
     switch (action) {
@@ -935,6 +1043,25 @@ async function editProject(record) {
           record.license_content = licenseFile
             ? await readFile(licenseFile, "utf8")
             : await askText("Isi license", record.license_content, { nullable: true });
+        }
+        break;
+      }
+      case "13": {
+        if (record.visibility !== "private") {
+          console.log("Password hanya tersedia untuk project private.");
+          break;
+        }
+        const passwordAction = await askText(
+          "Password baru (kosong=pertahankan, ketik null=hapus)",
+          null,
+          { nullable: true },
+        );
+        if (!passwordAction) {
+          delete record.password;
+        } else if (passwordAction.trim().toLowerCase() === "null") {
+          record.password = null;
+        } else {
+          record.password = passwordAction;
         }
         break;
       }
@@ -1252,6 +1379,30 @@ async function commitChanges() {
   let uploadedUrls = new Map();
   let uploadedObjects = new Map();
   try {
+    for (const change of changes) {
+      if (
+        change.table === tableNames.changelogs &&
+        change.operation !== "delete" &&
+        change.record
+      ) {
+        const record = validateChangelogRecord(change.record, change.operation);
+        if (typeof record.project_id === "string" && typeof record.version === "string") {
+          let duplicateQuery = supabase
+            .from("project_changelogs")
+            .select("id")
+            .eq("project_id", record.project_id)
+            .eq("version", record.version.trim());
+          if (change.operation === "update") {
+            duplicateQuery = duplicateQuery.neq("id", change.id);
+          }
+          const { data: duplicates, error } = await duplicateQuery.limit(1);
+          if (error) throw new Error(error.message);
+          if ((duplicates ?? []).length > 0) {
+            throw new Error(`Versi "${record.version.trim()}" sudah ada untuk project ini.`);
+          }
+        }
+      }
+    }
     if (references.size > 0) {
       uploadedObjects = await uploadPendingFiles(references);
       uploadedUrls = new Map(
@@ -1259,11 +1410,19 @@ async function commitChanges() {
       );
     }
 
-    const payload = changes.map((change) => {
+    const payload = await Promise.all(changes.map(async (change) => {
       if (change.operation === "delete") {
         return { table: change.table, operation: change.operation, id: change.id };
       }
-      const record = replacePendingReferences(change.record, uploadedUrls);
+      let record = replacePendingReferences(change.record, uploadedUrls);
+      if (change.table === tableNames.projects) {
+        record = await normalizeProjectManagerRecord(record, change.operation);
+        record = validateProjectRecord(record, change.operation);
+      } else if (change.table === tableNames.changelogs) {
+        record = validateChangelogRecord(record, change.operation);
+      } else if (change.table === tableNames.contributors) {
+        record = validateContributorRecord(record, change.operation);
+      }
       if (change.table === tableNames.projects || change.table === tableNames.changelogs) {
         return {
           table: change.table,
@@ -1279,7 +1438,7 @@ async function commitChanges() {
         operation: change.operation,
         record,
       };
-    });
+    }));
     const { data, error } = await supabase.rpc("apply_projects_commit", {
       p_changes: payload,
     });

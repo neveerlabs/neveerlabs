@@ -99,7 +99,7 @@ async function normalizeProjectChanges(changes: unknown[]): Promise<unknown[]> {
             400,
           );
         }
-        delete project.password;
+        project.password = null;
       } else if (changeRecord.operation === "insert") {
         throw new RequestBodyError(
           "A private project requires a download password.",

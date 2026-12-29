@@ -15,6 +15,13 @@ import {
   tryCleanupNow,
 } from "../src/server/storage-cleanup-core.mjs";
 import { hashProjectPassword } from "../src/server/project-password-core.mjs";
+import {
+  validateProjectRecord,
+  validateChangelogRecord,
+  validateContributorRecord,
+  validateBlogRecord,
+  validateStorageUpload,
+} from "../src/server/admin-validation-core.mjs";
 
 const samplePosts = [
   {
@@ -268,10 +275,24 @@ function stripProjectPassword(value) {
   const stripped = { ...value };
   const hasPassword = typeof stripped.password === "string" &&
     stripped.password.length > 0;
+  const hasLicenseContent = typeof stripped.license_content === "string" &&
+    stripped.license_content.length > 0;
   delete stripped.password;
+  delete stripped.license_content;
+  delete stripped.license_file_name;
+  delete stripped.license_url;
   return hasPassword
-    ? { ...stripped, has_password: true, password: "********" }
-    : { ...stripped, has_password: false };
+    ? {
+        ...stripped,
+        has_password: true,
+        password: "********",
+        has_license_content: hasLicenseContent,
+      }
+    : {
+        ...stripped,
+        has_password: false,
+        has_license_content: hasLicenseContent,
+      };
 }
 
 function isPasswordSentinel(value) {
@@ -279,7 +300,7 @@ function isPasswordSentinel(value) {
     ["********", "••••••••", "••••••••••••", "[set]"].includes(value);
 }
 
-function throwProjectPasswordCommitError(error) {
+function throwMappedCommitError(error) {
   if (
     error &&
     typeof error === "object" &&
@@ -288,6 +309,23 @@ function throwProjectPasswordCommitError(error) {
   ) {
     throw new Error("Private projects need a download password");
   }
+  if (error && typeof error === "object" && typeof error.message === "string") {
+    const message = error.message;
+    if (/license_name|license_content|License/i.test(message)) {
+      throw new Error("License data is invalid. Provide a valid license name and text.");
+    }
+    if (/PGRST202|apply_projects_commit/i.test(message)) {
+      throw new Error("Apply-projects commit function is unavailable. Run supabase/commit_manager.sql in Supabase SQL Editor.");
+    }
+    if (/duplicate|version.*exist|already exists/i.test(message)) {
+      throw new Error("A release version is duplicated for this project.");
+    }
+    if (/platform/i.test(message)) throw new Error("Project platform is invalid.");
+    if (/tech_stack/i.test(message)) throw new Error("Tech stack must be an array of strings.");
+    if (/keyword/i.test(message)) throw new Error("Keyword must be an array of strings.");
+    if (/sort_order/i.test(message)) throw new Error("Project sort order is invalid.");
+    if (/footer_pin_order/i.test(message)) throw new Error("Footer pin order is invalid.");
+  }
   throw error;
 }
 
@@ -295,7 +333,64 @@ function redactProjectPassword(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const redacted = { ...value };
   if ("password" in redacted) redacted.password = "***";
+  if ("license_content" in redacted) {
+    redacted.license_content =
+      typeof redacted.license_content === "string" && redacted.license_content.length > 0
+        ? "[redacted]"
+        : redacted.license_content;
+  }
   return redacted;
+}
+
+function normalizeProjectLicense(record) {
+  const normalized = { ...record };
+  delete normalized.license_file_name;
+  delete normalized.license_url;
+  const name = normalized.license_name;
+  const content = normalized.license_content;
+  if (
+    typeof name === "string"
+      ? name.trim().length > 0
+      : false
+  ) {
+    const trimmedName = name.trim();
+    if (trimmedName.length > 160) {
+      throw new Error("License name exceeds 160 characters.");
+    }
+    if (/[\u0000-\u001f\u007f]/.test(trimmedName)) {
+      throw new Error("License name cannot contain control characters.");
+    }
+    normalized.license_name = trimmedName;
+  } else if (name === null || name === undefined || name === "") {
+    normalized.license_name = null;
+  } else {
+    throw new Error("License name must be a string or null.");
+  }
+
+  if (
+    typeof content === "string"
+  ) {
+    if (content.includes("\u0000")) {
+      throw new Error("License content cannot contain null bytes.");
+    }
+    if (content.length > 500_000) {
+      throw new Error("License content exceeds 500000 characters.");
+    }
+  } else if (content === null || content === undefined) {
+    normalized.license_content = null;
+  } else {
+    throw new Error("License content must be a string or null.");
+  }
+
+  if (
+    normalized.license_name === null ||
+    typeof normalized.license_content !== "string" ||
+    normalized.license_content.length === 0
+  ) {
+    normalized.license_name = null;
+    normalized.license_content = null;
+  }
+  return normalized;
 }
 
 async function normalizeProjectPassword(record, operation) {
@@ -315,7 +410,7 @@ async function normalizeProjectPassword(record, operation) {
       if (operation === "insert") {
         throw new Error("A private project requires a download password.");
       }
-      delete normalized.password;
+      normalized.password = null;
     } else if (operation === "insert") {
       throw new Error("A private project requires a download password.");
     } else {
@@ -336,7 +431,9 @@ async function normalizeProjectPassword(record, operation) {
 async function normalizeProjectChanges(changes) {
   return Promise.all(changes.map(async (change) => {
     if (change.table !== "projects" || change.operation === "delete") return change;
-    const record = await normalizeProjectPassword(change.record, change.operation);
+    let record = await normalizeProjectPassword(change.record, change.operation);
+    record = normalizeProjectLicense(record);
+    record = validateProjectRecord(record, change.operation);
     return { ...change, record };
   }));
 }
@@ -645,6 +742,13 @@ async function handleStorage(resource, action, options) {
       : contentTypeFromName(typeof options.name === "string" ? options.name : basename(file));
     const name = typeof options.name === "string" ? safeName(options.name) : safeName(basename(file));
     const objectKey = typeof options.key === "string" ? options.key.replace(/^\/+/, "") : defaultKey(target, name);
+    validateStorageUpload({
+      target,
+      fileName: name,
+      size: info.size,
+      contentType,
+      key: objectKey,
+    });
     if (options["dry-run"] === true) {
       printJson({ dryRun: true, target, bucket, path: objectKey, name, size: info.size, contentType });
       return;
@@ -677,8 +781,23 @@ async function handleStorage(resource, action, options) {
       if (start >= 0) objectKey = decodeURIComponent(options.url.slice(start).split(/[?#]/, 1)[0]);
     }
     if (!objectKey) throw new Error("Provide --path or --url.");
-    if (target === "media" && options.force !== true) {
-      throw new Error("Media delete reference checking requires --force or is not implemented; use --force explicitly.");
+    if (target === "media") {
+      if (options.force !== true) {
+        throw new Error("Media delete requires --force and reference verification.");
+      }
+      const [{ data: projects, error: projectError }, { data: changelogs, error: changelogError }] =
+        await Promise.all([
+          supabase.from("projects").select("primary_media,media,description"),
+          supabase.from("project_changelogs").select("media,description,assets"),
+        ]);
+      if (projectError) throw projectError;
+      if (changelogError) throw changelogError;
+      const referenced =
+        (projects ?? []).some((row) => JSON.stringify(row).includes(objectKey)) ||
+        (changelogs ?? []).some((row) => JSON.stringify(row).includes(objectKey));
+      if (referenced) {
+        throw new Error("Media file is still referenced by a project or changelog.");
+      }
     }
     if (options["dry-run"] === true) {
       printJson({ dryRun: true, target, bucket, path: objectKey });
@@ -694,6 +813,38 @@ async function handleStorage(resource, action, options) {
 
 async function handleChangelogs(action, options) {
   const supabase = createSupabaseClient();
+  for (const change of changes) {
+    if (
+      change.table === "project_changelogs" &&
+      change.operation !== "delete" &&
+      change.record &&
+      typeof change.record === "object"
+    ) {
+      validateChangelogRecord(change.record, change.operation);
+      if (typeof change.record.project_id === "string" &&
+        typeof change.record.version === "string") {
+        let duplicateQuery = supabase
+          .from("project_changelogs")
+          .select("id")
+          .eq("project_id", change.record.project_id)
+          .eq("version", change.record.version.trim());
+        const recordId =
+          change.operation === "update"
+            ? (change.id ?? change.record.id)
+            : null;
+        if (typeof recordId === "string") {
+          duplicateQuery = duplicateQuery.neq("id", recordId);
+        }
+        const { data: duplicates, error: duplicateError } = await duplicateQuery.limit(1);
+        if (duplicateError) throw duplicateError;
+        if ((duplicates ?? []).length > 0) {
+          throw new Error(
+            `Version "${change.record.version.trim()}" already exists in this project.`,
+          );
+        }
+      }
+    }
+  }
   const aliases = new Set(["changelogs", "releases", "project_changelogs", "release"]);
   if (action === "list") {
     const limit = options.limit === undefined ? 100 : Number(options.limit);
@@ -712,6 +863,9 @@ async function handleChangelogs(action, options) {
   }
   if (action === "create" || action === "update") {
     const values = await getData(options);
+    if (table === "contributors") {
+      validateContributorRecord(values, action);
+    }
     let oldAssetKeys = [];
     if (action === "update") {
       if (!options.id) throw new Error("--id is required.");
@@ -736,6 +890,22 @@ async function handleChangelogs(action, options) {
     }
     if (values.contributors !== undefined) {
       values.contributors = await resolveContributorReferences(supabase, values.contributors);
+    }
+    validateChangelogRecord(values, action);
+    if (typeof values.project_id === "string" && typeof values.version === "string") {
+      let duplicateQuery = supabase
+        .from("project_changelogs")
+        .select("id")
+        .eq("project_id", values.project_id)
+        .eq("version", values.version.trim());
+      if (action === "update" && typeof values.id === "string") {
+        duplicateQuery = duplicateQuery.neq("id", values.id);
+      }
+      const { data: duplicates, error: duplicateError } = await duplicateQuery.limit(1);
+      if (duplicateError) throw duplicateError;
+      if ((duplicates ?? []).length > 0) {
+        throw new Error(`Version "${values.version.trim()}" already exists in this project.`);
+      }
     }
     if (options["dry-run"] === true) {
       printJson({ dryRun: true, change: { table: "project_changelogs", operation: action === "create" ? "insert" : "update", record: values } });
@@ -802,6 +972,13 @@ async function handleChangelogs(action, options) {
       ? options["content-type"]
       : contentTypeFromName(name);
     const objectKey = defaultKey("release", name);
+    validateStorageUpload({
+      target: "release",
+      fileName: name,
+      size: info.size,
+      contentType,
+      key: objectKey,
+    });
     if (options["dry-run"] === true) {
       printJson({ dryRun: true, changelogId: options.id, objectKey, name, size: info.size, contentType });
       return;
@@ -945,6 +1122,13 @@ async function handleCommit(options) {
     if (change.operation === "update" && typeof change.id === "string" && change.record && typeof change.record === "object") {
       change.record.id = change.id;
     }
+    if (change.operation !== "delete" && change.record && typeof change.record === "object") {
+      if (change.table === "project_changelogs") {
+        validateChangelogRecord(change.record, change.operation);
+      } else if (change.table === "contributors") {
+        validateContributorRecord(change.record, change.operation);
+      }
+    }
   }
   changes = await normalizeProjectChanges(changes);
   if (options["dry-run"] === true) {
@@ -960,6 +1144,35 @@ async function handleCommit(options) {
     return;
   }
   const supabase = createSupabaseClient();
+  for (const change of changes) {
+    if (
+      change.table === "project_changelogs" &&
+      change.operation !== "delete" &&
+      change.record &&
+      typeof change.record === "object"
+    ) {
+      validateChangelogRecord(change.record, change.operation);
+      if (typeof change.record.project_id === "string" &&
+        typeof change.record.version === "string") {
+        let duplicateQuery = supabase
+          .from("project_changelogs")
+          .select("id")
+          .eq("project_id", change.record.project_id)
+          .eq("version", change.record.version.trim());
+        const recordId = change.operation === "update"
+          ? (change.id ?? change.record.id)
+          : null;
+        if (typeof recordId === "string") {
+          duplicateQuery = duplicateQuery.neq("id", recordId);
+        }
+        const { data: duplicates, error: duplicateError } = await duplicateQuery.limit(1);
+        if (duplicateError) throw duplicateError;
+        if ((duplicates ?? []).length > 0) {
+          throw new Error(`Version "${change.record.version.trim()}" already exists in this project.`);
+        }
+      }
+    }
+  }
   const oldKeys = new Set();
   const retainedKeys = new Set();
   for (const change of changes) {
@@ -1024,7 +1237,7 @@ async function handleCommit(options) {
         console.error("Could not cancel pending release cleanup; the object was not removed.");
       }
     }
-    throwProjectPasswordCommitError(error);
+    throwMappedCommitError(error);
   }
   const { data, error } = await supabase.rpc("apply_projects_commit", { p_changes: changes });
   if (error) {
@@ -1035,7 +1248,7 @@ async function handleCommit(options) {
         console.error("Could not cancel pending release cleanup; the object was not removed.");
       }
     }
-    throw error;
+    throwMappedCommitError(error);
   }
   for (const request of cleanupRequests) {
     let result;
@@ -1223,6 +1436,7 @@ async function main() {
       throw new Error("Do not provide id; the database generates it.");
     }
     if (table === "blog_posts") {
+      validateBlogRecord(values);
       prepareBlogPublishedAt(values, options, action);
       if (values.status === "published" && values.published_at == null) {
         values.published_at = new Date().toISOString();
@@ -1233,6 +1447,8 @@ async function main() {
         values.license_content = await readFile(options["license-file"], "utf8");
       }
       values = await normalizeProjectPassword(values, "insert");
+      values = normalizeProjectLicense(values);
+      values = validateProjectRecord(values, "insert");
       if (values.contributors !== undefined) {
         values.contributors = await resolveContributorReferences(supabase, values.contributors);
       }
@@ -1250,7 +1466,7 @@ async function main() {
       const { data, error } = await supabase.rpc("apply_projects_commit", {
         p_changes: [{ table: "projects", operation: "insert", record: values }],
       });
-      if (error) throw error;
+      if (error) throwMappedCommitError(error);
       printJson(data);
       return;
     }
@@ -1276,6 +1492,7 @@ async function main() {
         ? {}
         : await getData(options);
     if (table === "blog_posts") {
+      validateBlogRecord(values);
       prepareBlogPublishedAt(values, options, action);
       if (
         values.status !== "draft" &&
@@ -1317,8 +1534,10 @@ async function main() {
         ...normalizedValues,
         contributors: (assignments ?? []).map((item) => item.contributor_id),
       };
+      const normalizedRecord = normalizeProjectLicense(record);
+      const validatedRecord = validateProjectRecord(normalizedRecord, "update");
       if (values.contributors !== undefined) {
-        record.contributors = await resolveContributorReferences(supabase, values.contributors);
+        validatedRecord.contributors = await resolveContributorReferences(supabase, validatedRecord.contributors);
       }
       if (options["dry-run"] === true) {
         printJson({
@@ -1326,15 +1545,15 @@ async function main() {
           change: {
             table: "projects",
             operation: "update",
-            record: redactProjectPassword(record),
+            record: redactProjectPassword(validatedRecord),
           },
         });
         return;
       }
       const { data, error } = await supabase.rpc("apply_projects_commit", {
-        p_changes: [{ table: "projects", operation: "update", record }],
+        p_changes: [{ table: "projects", operation: "update", record: validatedRecord }],
       });
-      if (error) throwProjectPasswordCommitError(error);
+      if (error) throwMappedCommitError(error);
       printJson(data);
       return;
     }
@@ -1472,14 +1691,27 @@ async function main() {
 }
 
 main().catch((error) => {
+  let mappedError = error;
+  try {
+    throwMappedCommitError(error);
+  } catch (caught) {
+    mappedError = caught;
+  }
   if (error && typeof error === "object" && "code" in error &&
     typeof error.code === "string" && /^[A-Za-z0-9_-]{1,24}$/.test(error.code)) {
-    console.error(`Supabase request failed (${error.code}).`);
+    const mappedMessage =
+      mappedError instanceof Error ? mappedError.message : "Supabase request failed.";
+    console.error(
+      mappedMessage === (error instanceof Error ? error.message : "")
+        ? `Supabase request failed (${error.code}).`
+        : mappedMessage,
+    );
     process.exitCode = 1;
     return;
   }
 
-  let message = error instanceof Error ? error.message : "Admin CLI failed.";
+  let message =
+    mappedError instanceof Error ? mappedError.message : "Admin CLI failed.";
   for (const name of [
     "SUPABASE_SERVICE_ROLE_KEY",
     "ADMIN_PASSWORD",
