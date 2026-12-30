@@ -15,7 +15,7 @@ type ServiceRoleClientFactory = (
   env: Environment,
 ) => ReturnType<typeof createServiceRoleClient>;
 
-interface PreviewRequest {
+export interface PreviewRequest {
   method?: string;
   url?: string;
   headers: {
@@ -74,7 +74,7 @@ function deploymentOrigin(env: Environment): string | null {
   return null;
 }
 
-function previewOrigin(request: PreviewRequest, env: Environment): string | null {
+export function previewOrigin(request: PreviewRequest, env: Environment): string | null {
   const deployment = deploymentOrigin(env);
   if (deployment) return deployment;
   if (env.NODE_ENV === "production") return null;

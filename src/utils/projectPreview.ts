@@ -1,6 +1,6 @@
 import type { Language, Project } from "../types/projects.js";
 import { plainMarkdownText } from "./markdownText.js";
-import { projectMediaPath, projectSlug } from "./projectSlug.js";
+import { projectSlug } from "./projectSlug.js";
 
 export type ProjectPreviewSource = Pick<
   Project,
@@ -28,14 +28,8 @@ export function projectPreviewDescription(
   return `${excerpt.slice(0, endIndex)}…`;
 }
 
-export function projectPreviewImage(project: ProjectPreviewSource): string | null {
-  if (
-    !project.primary_media ||
-    /\.(mp4|webm|mov|m4v)(?:[?#]|$)/i.test(project.primary_media)
-  ) {
-    return null;
-  }
-  return projectMediaPath(project.name, project.primary_media);
+export function projectPreviewImage(project: ProjectPreviewSource): string {
+  return `/api/og?type=project&id=${encodeURIComponent(projectSlug(project.name))}`;
 }
 
 function escapeHtml(value: string): string {
@@ -55,7 +49,7 @@ export function renderProjectPreviewHtml(
   const title = projectPreviewTitle(project);
   const description = projectPreviewDescription(project, language);
   const canonicalUrl = `${origin}/${language}/projects/${encodeURIComponent(projectSlug(project.name))}`;
-  const imagePath = projectPreviewImage(project) ?? "/images/og-preview.png";
+  const imagePath = projectPreviewImage(project);
   const imageUrl = new URL(imagePath, origin).href;
   const escapedTitle = escapeHtml(title);
   const escapedDescription = escapeHtml(description);

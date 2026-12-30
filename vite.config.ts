@@ -9,6 +9,8 @@ import {
 } from "./src/server/blog-handler";
 import { handleReleaseArchiveRequest } from "./src/server/archive-handler";
 import { handleProjectPreviewRequest } from "./src/server/project-preview";
+import { handleOgImageRequest } from "./src/server/og-image";
+import { handleMetaPreviewRequest } from "./src/server/meta-preview";
 import { handleProjectsRequest } from "./api/projects";
 import { safeErrorLabel } from "./src/server/security";
 
@@ -130,59 +132,133 @@ function localProjectPreviewPlugin(env: Record<string, string | undefined>): Plu
           request.url ?? "/",
           `http://${request.headers.host ?? "localhost"}`,
         );
-        const route = requestUrl.pathname.match(/^\/(en|zh)\/projects\/([^/]+)\/?$/);
+        if (requestUrl.pathname === "/api/og") {
+          void handleOgImageRequest(
+            { method: request.method, url: request.url },
+            {
+              status(code) {
+                response.statusCode = code;
+                return this;
+              },
+              setHeader(name, value) {
+                response.setHeader(name, value);
+                return this;
+              },
+              end(body) {
+                response.end(body);
+                return this;
+              },
+            },
+            env,
+          ).catch((error: unknown) => {
+            server.config.logger.error(`OG image request failed: ${safeErrorLabel(error)}`);
+            if (!response.headersSent) {
+              response.statusCode = 500;
+              response.setHeader("Content-Type", "text/plain; charset=utf-8");
+            }
+            response.end("OG image is temporarily unavailable.");
+          });
+          return;
+        }
+
+        if (requestUrl.pathname === "/api/meta") {
+          void handleMetaPreviewRequest(
+            {
+              method: request.method,
+              url: request.url,
+              headers: {
+                host: request.headers.host,
+                "x-forwarded-host": request.headers["x-forwarded-host"],
+                "x-forwarded-proto": request.headers["x-forwarded-proto"],
+              },
+            },
+            {
+              status(code) {
+                response.statusCode = code;
+                return this;
+              },
+              setHeader(name, value) {
+                response.setHeader(name, value);
+                return this;
+              },
+              end(body) {
+                response.end(body);
+                return this;
+              },
+            },
+            env,
+          ).catch((error: unknown) => {
+            server.config.logger.error(`Meta preview request failed: ${safeErrorLabel(error)}`);
+            if (!response.headersSent) {
+              response.statusCode = 500;
+              response.setHeader("Content-Type", "text/plain; charset=utf-8");
+            }
+            response.end("Meta preview is temporarily unavailable.");
+          });
+          return;
+        }
+
         const userAgent = request.headers["user-agent"] ?? "";
-        if (!route || !previewCrawler.test(userAgent)) {
+        if (!previewCrawler.test(userAgent)) {
           next();
           return;
         }
 
-        let projectName: string;
-        try {
-          projectName = decodeURIComponent(route[2]);
-        } catch {
-          response.statusCode = 400;
-          response.setHeader("Content-Type", "text/plain; charset=utf-8");
-          response.end("Invalid project name.");
+        const projectRoute = requestUrl.pathname.match(/^\/(en|zh)\/projects\/([^/]+)\/?$/);
+        const blogRoute = requestUrl.pathname.match(/^\/(en|zh)\/blog\/([^/]+)\/?$/);
+        if (!projectRoute && !blogRoute) {
+          next();
           return;
         }
 
-        const previewUrl = new URLSearchParams({
-          lang: route[1],
-          name: projectName,
-        });
-        void handleProjectPreviewRequest(
-          {
-            method: request.method,
-            url: `/api/project-preview?${previewUrl}`,
-            headers: {
-              host: request.headers.host,
-              "x-forwarded-host": request.headers["x-forwarded-host"],
-              "x-forwarded-proto": request.headers["x-forwarded-proto"],
-            },
+        let routeId: string;
+        try {
+          routeId = decodeURIComponent((projectRoute ?? blogRoute)![2]);
+        } catch {
+          response.statusCode = 400;
+          response.setHeader("Content-Type", "text/plain; charset=utf-8");
+          response.end("Invalid preview route.");
+          return;
+        }
+
+        const previewUrl = projectRoute
+          ? new URLSearchParams({ lang: projectRoute[1], name: routeId })
+          : new URLSearchParams({ lang: (blogRoute as RegExpMatchArray)[1], type: "blog", id: routeId });
+        const previewRequest = {
+          method: request.method,
+          url: projectRoute
+            ? `/api/project-preview?${previewUrl}`
+            : `/api/meta?${previewUrl}`,
+          headers: {
+            host: request.headers.host,
+            "x-forwarded-host": request.headers["x-forwarded-host"],
+            "x-forwarded-proto": request.headers["x-forwarded-proto"],
           },
-          {
-            status(code) {
-              response.statusCode = code;
-              return this;
-            },
-            setHeader(name, value) {
-              response.setHeader(name, value);
-              return this;
-            },
-            end(body) {
-              response.end(body);
-              return this;
-            },
+        };
+        const previewResponse = {
+          status(code: number) {
+            response.statusCode = code;
+            return this;
           },
-          env,
-        ).catch((error: unknown) => {
-          server.config.logger.error(`Project preview request failed: ${safeErrorLabel(error)}`);
+          setHeader(name: string, value: string | number | readonly string[]) {
+            response.setHeader(name, value);
+            return this;
+          },
+          end(body?: string) {
+            response.end(body);
+            return this;
+          },
+        };
+        const previewHandler = projectRoute
+          ? handleProjectPreviewRequest(previewRequest, previewResponse, env)
+          : handleMetaPreviewRequest(previewRequest, previewResponse, env);
+        void previewHandler.catch((error: unknown) => {
+          server.config.logger.error(`Preview request failed: ${safeErrorLabel(error)}`);
           if (!response.headersSent) {
             response.statusCode = 500;
             response.setHeader("Content-Type", "text/plain; charset=utf-8");
           }
-          response.end("Project preview is temporarily unavailable.");
+          response.end("Preview is temporarily unavailable.");
         });
       });
     },

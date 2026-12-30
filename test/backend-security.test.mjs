@@ -15,12 +15,14 @@ const vite = await createServer({
 
 after(async () => vite.close());
 
-const [admin, blog, security, projects, projectPreview, archive, adminApi, databaseActivity, projectSlug, projectPassword, validation] = await Promise.all([
+const [admin, blog, security, projects, projectPreview, ogImage, metaPreview, archive, adminApi, databaseActivity, projectSlug, projectPassword, validation] = await Promise.all([
   vite.ssrLoadModule("/src/server/admin-handler.ts"),
   vite.ssrLoadModule("/src/server/blog-handler.ts"),
   vite.ssrLoadModule("/src/server/security.ts"),
   vite.ssrLoadModule("/api/projects.ts"),
   vite.ssrLoadModule("/src/server/project-preview.ts"),
+  vite.ssrLoadModule("/src/server/og-image.ts"),
+  vite.ssrLoadModule("/src/server/meta-preview.ts"),
   vite.ssrLoadModule("/src/server/archive-handler.ts"),
   vite.ssrLoadModule("/api/admin-handler.ts"),
   vite.ssrLoadModule("/src/server/database-activity.ts"),
@@ -1693,6 +1695,7 @@ describe("public data and validation boundaries", () => {
     );
     assert.match(response.body, /Private Project/);
     assert.match(response.body, /Hidden/);
+    assert.match(response.body, /\/api\/og\?type=project&amp;id=Private-Project/);
 
     const malformedResponse = responseMock();
     await projectPreview.handleProjectPreviewRequest(
@@ -1720,6 +1723,74 @@ describe("public data and validation boundaries", () => {
     );
     assert.equal(missingResponse.statusCode, 404);
     assert.equal(missingResponse.headers["cache-control"], "no-store");
+  });
+
+  it("redirects OG image requests to project and blog media or the default logo", async () => {
+    const client = fakeClient({
+      projects: [
+        {
+          name: "Sara",
+          visibility: "public",
+          primary_media: "https://cdn.example/sara.png",
+        },
+      ],
+      blog_posts: [
+        {
+          slug: "hello-world",
+          status: "published",
+          cover_image: "https://cdn.example/hello.png",
+        },
+      ],
+    });
+
+    const projectResponse = responseMock();
+    await ogImage.handleOgImageRequest(
+      { method: "GET", url: "/api/og?type=project&id=Sara" },
+      projectResponse,
+      env,
+      () => client,
+    );
+    assert.equal(projectResponse.statusCode, 302);
+    assert.equal(projectResponse.headers.location, "https://cdn.example/sara.png");
+
+    const blogResponse = responseMock();
+    await ogImage.handleOgImageRequest(
+      { method: "GET", url: "/api/og?type=blog&id=hello-world" },
+      blogResponse,
+      env,
+      () => client,
+    );
+    assert.equal(blogResponse.statusCode, 302);
+    assert.equal(blogResponse.headers.location, "https://cdn.example/hello.png");
+
+    const fallbackResponse = responseMock();
+    await ogImage.handleOgImageRequest(
+      { method: "GET", url: "/api/og?type=blog&id=missing" },
+      fallbackResponse,
+      env,
+      () => client,
+    );
+    assert.equal(fallbackResponse.statusCode, 302);
+    assert.equal(fallbackResponse.headers.location, "/images/og-preview.png");
+  });
+
+  it("renders dynamic blog meta previews with the OG image endpoint", async () => {
+    const response = responseMock();
+    await metaPreview.handleMetaPreviewRequest(
+      {
+        method: "GET",
+        url: "/api/meta?lang=en&type=blog&id=hello-world",
+        headers: { host: "localhost:5173" },
+      },
+      response,
+      env,
+    );
+
+    assert.equal(response.statusCode, 200);
+    assert.match(
+      response.body,
+      /property="og:image" content="http:\/\/localhost:5173\/api\/og\?type=blog&amp;id=hello-world"/,
+    );
   });
 
   it("serves portfolio media for private projects but keeps release archives public-only", async () => {
