@@ -1725,6 +1725,40 @@ describe("public data and validation boundaries", () => {
     assert.equal(missingResponse.headers["cache-control"], "no-store");
   });
 
+  it("renders project previews from rewritten paths without query parameters", async () => {
+    const client = fakeClient({
+      projects: [
+        {
+          name: "Sara",
+          visibility: "public",
+          description: { en: "Sara English", zh: "Sara 中文" },
+          primary_media: "https://cdn.example/sara.png",
+        },
+      ],
+    });
+    const response = responseMock();
+    await projectPreview.handleProjectPreviewRequest(
+      {
+        method: "GET",
+        url: "/en/projects/Sara",
+        headers: { host: "localhost:5173" },
+      },
+      response,
+      env,
+      () => client,
+    );
+
+    assert.equal(response.statusCode, 200);
+    assert.ok(response.body.includes(
+      '<meta property="og:title" content="neverlabs - Sara" />',
+    ));
+    assert.match(response.body, /Sara English/);
+    assert.match(
+      response.body,
+      /property="og:image" content="http:\/\/localhost:5173\/api\/og\?type=project&amp;id=Sara"/,
+    );
+  });
+
   it("redirects OG image requests to project and blog media or the default logo", async () => {
     const client = fakeClient({
       projects: [
@@ -1775,6 +1809,18 @@ describe("public data and validation boundaries", () => {
   });
 
   it("renders dynamic blog meta previews with the OG image endpoint", async () => {
+    const client = fakeClient({
+      blog_posts: [
+        {
+          slug: "hello-world",
+          status: "published",
+          title: { en: "Hello World", zh: "你好世界" },
+          excerpt: { en: "An English excerpt.", zh: "中文摘要。" },
+          content: { en: "", zh: "" },
+          cover_image: "https://cdn.example/hello.png",
+        },
+      ],
+    });
     const response = responseMock();
     await metaPreview.handleMetaPreviewRequest(
       {
@@ -1784,9 +1830,45 @@ describe("public data and validation boundaries", () => {
       },
       response,
       env,
+      () => client,
     );
 
     assert.equal(response.statusCode, 200);
+    assert.match(
+      response.body,
+      /property="og:image" content="http:\/\/localhost:5173\/api\/og\?type=blog&amp;id=hello-world"/,
+    );
+  });
+
+  it("renders blog meta previews from rewritten paths with published title and excerpt", async () => {
+    const client = fakeClient({
+      blog_posts: [
+        {
+          slug: "hello-world",
+          status: "published",
+          title: { en: "Hello World", zh: "你好世界" },
+          excerpt: { en: "An English excerpt.", zh: "中文摘要。" },
+          content: { en: "", zh: "" },
+          cover_image: "https://cdn.example/hello.png",
+        },
+      ],
+    });
+    const response = responseMock();
+    await metaPreview.handleMetaPreviewRequest(
+      {
+        method: "GET",
+        url: "/en/blog/hello-world",
+        headers: { host: "localhost:5173" },
+      },
+      response,
+      env,
+      () => client,
+    );
+
+    assert.equal(response.statusCode, 200);
+    assert.match(response.body, /<title>Hello World<\/title>/);
+    assert.match(response.body, /property="og:title" content="Hello World"/);
+    assert.match(response.body, /property="og:description" content="An English excerpt\."/);
     assert.match(
       response.body,
       /property="og:image" content="http:\/\/localhost:5173\/api\/og\?type=blog&amp;id=hello-world"/,

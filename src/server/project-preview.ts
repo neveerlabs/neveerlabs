@@ -116,6 +116,35 @@ function isProjectPreviewSource(value: unknown): value is ProjectPreviewSource {
     (typeof value.primary_media === "string" || value.primary_media === null);
 }
 
+function previewParams(requestUrl: URL): {
+  language: string | null;
+  projectName: string | null;
+} {
+  const language = requestUrl.searchParams.get("lang");
+  const projectName = requestUrl.searchParams.get("name")?.trim() ?? null;
+  if (
+    (language === "en" || language === "zh") &&
+    projectName &&
+    projectName !== ":project"
+  ) {
+    return { language, projectName };
+  }
+
+  const pathMatch = requestUrl.pathname.match(
+    /^\/(en|zh)\/projects\/([^/]+)\/?$/,
+  );
+  if (!pathMatch) return { language: null, projectName: null };
+
+  try {
+    return {
+      language: pathMatch[1],
+      projectName: decodeURIComponent(pathMatch[2]),
+    };
+  } catch {
+    return { language: null, projectName: null };
+  }
+}
+
 export async function handleProjectPreviewRequest(
   request: PreviewRequest,
   response: PreviewResponse,
@@ -150,8 +179,7 @@ export async function handleProjectPreviewRequest(
     response.status(400).end("Invalid project preview request.");
     return;
   }
-  const languageParam = requestUrl.searchParams.get("lang");
-  const projectName = requestUrl.searchParams.get("name")?.trim();
+  const { language: languageParam, projectName } = previewParams(requestUrl);
   if (
     (languageParam !== "en" && languageParam !== "zh") ||
     !projectName ||
