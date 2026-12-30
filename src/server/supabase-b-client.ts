@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import type { Environment } from "./security";
+import type { Environment } from "./security.js";
 
 function requiredEnv(env: Environment, name: keyof Environment): string {
   const value = env[name]?.trim();

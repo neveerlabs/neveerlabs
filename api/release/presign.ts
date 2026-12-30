@@ -38,6 +38,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
     method: request.method,
     url: request.url,
     headers: request.headers,
+    [Symbol.asyncIterator]: request[Symbol.asyncIterator].bind(request),
   }, process.env)) {
     response.status(401).json({ error: "Admin authentication is required." });
     return;

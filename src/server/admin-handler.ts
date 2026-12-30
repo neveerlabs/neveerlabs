@@ -985,7 +985,7 @@ export function isAllowedCommitChange(value: unknown): boolean {
   if (
     !hasOnlyKeys(change, ["table", "operation", "record", "id"]) ||
     typeof change.table !== "string" ||
-    !Object.hasOwn(commitRecordFields, change.table) ||
+    !Object.prototype.hasOwnProperty.call(commitRecordFields, change.table) ||
     !["insert", "update", "delete"].includes(String(change.operation))
   ) {
     return false;
