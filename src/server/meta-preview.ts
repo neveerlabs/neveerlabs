@@ -80,9 +80,9 @@ function metaParams(requestUrl: URL): {
     };
   }
 
-  const projectMatch = requestUrl.pathname.match(
-    /^\/(en|zh)\/projects\/([^/]+)\/?$/,
-  );
+  const projectMatch =
+    requestUrl.pathname.match(/^\/(en|zh)\/projects\/([^/]+)\/?$/) ??
+    requestUrl.pathname.match(/^\/api\/project-preview-route\/(en|zh)\/([^/]+)\/?$/);
   if (projectMatch) {
     try {
       return {
@@ -95,9 +95,9 @@ function metaParams(requestUrl: URL): {
     }
   }
 
-  const blogMatch = requestUrl.pathname.match(
-    /^\/(en|zh)\/blog\/([^/]+)\/?$/,
-  );
+  const blogMatch =
+    requestUrl.pathname.match(/^\/(en|zh)\/blog\/([^/]+)\/?$/) ??
+    requestUrl.pathname.match(/^\/api\/meta-route\/(en|zh)\/blog\/([^/]+)\/?$/);
   if (blogMatch) {
     try {
       return {

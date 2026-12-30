@@ -130,9 +130,9 @@ function previewParams(requestUrl: URL): {
     return { language, projectName };
   }
 
-  const pathMatch = requestUrl.pathname.match(
-    /^\/(en|zh)\/projects\/([^/]+)\/?$/,
-  );
+  const pathMatch =
+    requestUrl.pathname.match(/^\/(en|zh)\/projects\/([^/]+)\/?$/) ??
+    requestUrl.pathname.match(/^\/api\/project-preview-route\/(en|zh)\/([^/]+)\/?$/);
   if (!pathMatch) return { language: null, projectName: null };
 
   try {

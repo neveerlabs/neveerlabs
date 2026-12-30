@@ -1,24 +1,14 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { handleProjectPreviewRequest } from "../../../src/server/project-preview.js";
+import { handleMetaPreviewRequest } from "../src/server/meta-preview.js";
 
-function firstValue(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
-}
-
-export default async function projectPreviewRouteHandler(
+export default async function metaPreviewRouteHandler(
   request: VercelRequest,
   response: VercelResponse,
 ): Promise<void> {
-  const lang = firstValue(request.query.lang);
-  const project = firstValue(request.query.project);
-  const query = new URLSearchParams();
-  if (lang) query.set("lang", lang);
-  if (project) query.set("name", project);
-
-  await handleProjectPreviewRequest(
+  await handleMetaPreviewRequest(
     {
       method: request.method,
-      url: `/api/project-preview?${query}`,
+      url: request.url,
       headers: {
         host: request.headers.host,
         "x-forwarded-host": request.headers["x-forwarded-host"],
