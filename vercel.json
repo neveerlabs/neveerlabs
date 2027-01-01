@@ -6,7 +6,7 @@
       "schedule": "0 0 * * *"
     },
     {
-      "path": "/api/share-cleanup",
+      "path": "/api/shares?action=cleanup",
       "schedule": "0 0 * * *"
     }
   ],
@@ -43,8 +43,8 @@
       ],
       "destination": "/api/meta?lang=:lang&type=blog&id=:slug"
     },
-    { "source": "/share/:id", "destination": "/api/share?type=share&id=:id" },
-    { "source": "/share/:id/:filename", "destination": "/api/share?type=file&id=:id&file=:filename" },
+    { "source": "/share/:id", "destination": "/api/shares?action=public&id=:id" },
+    { "source": "/share/:id/:filename", "destination": "/api/shares?action=public&type=file&id=:id&file=:filename" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
