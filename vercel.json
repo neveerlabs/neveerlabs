@@ -7,7 +7,7 @@
     },
     {
       "path": "/api/share-cleanup",
-      "schedule": "*/5 * * * *"
+      "schedule": "0 0 * * *"
     }
   ],
   "rewrites": [

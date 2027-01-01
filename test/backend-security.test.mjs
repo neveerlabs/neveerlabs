@@ -1951,11 +1951,18 @@ describe("public data and validation boundaries", () => {
 
   it("returns 404 for expired or missing public shares", async () => {
     const id = "550e8400-e29b-41d4-a716-446655440001";
+    const deletedPaths = [];
     const client = fakeClient({
       share: [{
         id,
         title: "Expired",
-        files: [],
+        files: [{
+          name: "expired.txt",
+          url: "https://storage.example/expired.txt",
+          size: 7,
+          contentType: "text/plain",
+          path: `share/${id}/expired.txt`,
+        }],
         expires_at: "2000-01-01T00:00:00.000Z",
         created_at: "2000-01-01T00:00:00.000Z",
       }],
@@ -1966,8 +1973,10 @@ describe("public data and validation boundaries", () => {
       response,
       env,
       () => client,
+      async (paths) => deletedPaths.push(...paths),
     );
     assert.equal(response.statusCode, 404);
+    assert.deepEqual(deletedPaths, [`share/${id}/expired.txt`]);
   });
 
   it("cleans expired shares and their storage objects", async () => {

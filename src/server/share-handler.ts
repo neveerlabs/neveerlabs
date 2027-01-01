@@ -7,6 +7,7 @@ import {
   type Environment,
 } from "./security.js";
 import { deleteObjects } from "./supabase-b-client.js";
+import { purgeShare } from "./share-purge.js";
 import type { ShareFile } from "../types/share.js";
 
 type ServiceRoleClientFactory = (
@@ -169,17 +170,7 @@ export async function handleSharesAdminRequest(
         response.status(404).json({ error: "Share not found." });
         return;
       }
-      const paths = Array.isArray(share.files)
-        ? share.files
-          .map((file: unknown) => validShareFile(file) ? file.path : null)
-          .filter((path): path is string => Boolean(path))
-        : [];
-      await storageDelete(paths, env);
-      const { error: deleteError } = await supabase
-        .from("share")
-        .delete()
-        .eq("id", id);
-      if (deleteError) throw deleteError;
+      await purgeShare(supabase, share, env, storageDelete);
       response.status(200).json({ deleted: true });
     } catch (error) {
       logSafeError("Share delete request failed:", error);
@@ -197,6 +188,7 @@ export async function handlePublicShareRequest(
   response: ShareResponse,
   env: Environment = process.env,
   clientFactory: ServiceRoleClientFactory = createServiceRoleClient,
+  storageDelete: StorageDeleteFactory = deleteObjects,
 ): Promise<void> {
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("X-Content-Type-Options", "nosniff");
@@ -230,11 +222,15 @@ export async function handlePublicShareRequest(
       .eq("id", id)
       .maybeSingle();
     if (error) throw error;
+    if (!share) {
+      response.status(404).json({ error: "Share not found." });
+      return;
+    }
     if (
-      !share ||
       typeof share.expires_at !== "string" ||
       Date.parse(share.expires_at) <= Date.now()
     ) {
+      await purgeShare(supabase, share, env, storageDelete);
       response.status(404).json({ error: "Share not found." });
       return;
     }

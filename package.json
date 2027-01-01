@@ -1,7 +1,7 @@
 {
   "name": "neverlabs",
   "description": "neverlabs 一 personal brand",
-  "version": "1.2.0+42",
+  "version": "1.3.0+43",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",

@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServiceRoleClient, logSafeError, type Environment } from "./security.js";
 import { deleteObjects } from "./supabase-b-client.js";
+import { purgeShare } from "./share-purge.js";
 
 interface CleanupRequest {
   method?: string;
@@ -62,27 +63,7 @@ export async function handleShareCleanupRequest(
 
     let deletedFiles = 0;
     for (const share of shares ?? []) {
-      const paths = Array.isArray(share.files)
-        ? share.files
-          .map((file: unknown) =>
-            file && typeof file === "object" && "path" in file &&
-            typeof file.path === "string" ? file.path : null
-          )
-          .filter((path): path is string => Boolean(path))
-        : [];
-      try {
-        await storageDelete(paths, env);
-        deletedFiles += paths.length;
-      } catch (error) {
-        logSafeError("Expired share storage cleanup failed:", error);
-      }
-      const { error: deleteError } = await supabase
-        .from("share")
-        .delete()
-        .eq("id", share.id);
-      if (deleteError) {
-        logSafeError("Expired share row cleanup failed:", deleteError);
-      }
+      deletedFiles += await purgeShare(supabase, share, env, storageDelete);
     }
     response.status(200).json({
       expiredShares: shares?.length ?? 0,
