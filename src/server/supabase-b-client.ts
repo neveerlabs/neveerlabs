@@ -56,6 +56,13 @@ export async function deleteObject(objectKey: string, env: Environment = process
   if (error) throw error;
 }
 
+export async function deleteObjects(objectKeys: string[], env: Environment = process.env) {
+  if (objectKeys.length === 0) return;
+  const { client, bucket } = supabaseB(env);
+  const { error } = await client.storage.from(bucket).remove(objectKeys);
+  if (error) throw error;
+}
+
 export function getPublicUrl(objectKey: string, env: Environment = process.env): string {
   const { client, bucket } = supabaseB(env);
   return client.storage.from(bucket).getPublicUrl(objectKey).data.publicUrl;

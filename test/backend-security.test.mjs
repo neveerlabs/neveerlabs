@@ -15,7 +15,7 @@ const vite = await createServer({
 
 after(async () => vite.close());
 
-const [admin, blog, security, projects, projectPreview, ogImage, metaPreview, archive, adminApi, databaseActivity, projectSlug, projectPassword, validation] = await Promise.all([
+const [admin, blog, security, projects, projectPreview, ogImage, metaPreview, archive, adminApi, databaseActivity, projectSlug, projectPassword, validation, shareHandler, shareCleanup] = await Promise.all([
   vite.ssrLoadModule("/src/server/admin-handler.ts"),
   vite.ssrLoadModule("/src/server/blog-handler.ts"),
   vite.ssrLoadModule("/src/server/security.ts"),
@@ -29,6 +29,8 @@ const [admin, blog, security, projects, projectPreview, ogImage, metaPreview, ar
   vite.ssrLoadModule("/src/utils/projectSlug.ts"),
   vite.ssrLoadModule("/src/server/project-password-core.mjs"),
   vite.ssrLoadModule("/src/server/admin-validation-core.mjs"),
+  vite.ssrLoadModule("/src/server/share-handler.ts"),
+  vite.ssrLoadModule("/src/server/share-cleanup.ts"),
 ]);
 
 function responseMock() {
@@ -46,6 +48,11 @@ function responseMock() {
     },
     json(body) {
       this.body = body;
+      return this;
+    },
+    redirect(url, status = 302) {
+      this.statusCode = status;
+      this.headers.location = url;
       return this;
     },
     end(body) {
@@ -109,6 +116,16 @@ class FakeQuery {
   eq(column, value) {
     this.filters.push((row) => row[column] === value);
     this.calls.push({ table: this.table, method: "eq", column, value });
+    return this;
+  }
+
+  gt(column, value) {
+    this.filters.push((row) => new Date(row[column]).getTime() > new Date(value).getTime());
+    return this;
+  }
+
+  lte(column, value) {
+    this.filters.push((row) => new Date(row[column]).getTime() <= new Date(value).getTime());
     return this;
   }
 
@@ -260,6 +277,7 @@ const env = {
   NODE_ENV: "test",
   ADMIN_PASSWORD: "test-only-password",
   ADMIN_SESSION_SECRET: "test-session-secret-0123456789abcdef",
+  CRON_SECRET: "test-cron-secret-0123456789abcdef0123456789",
 };
 
 async function adminSessionCookie() {
@@ -1838,6 +1856,151 @@ describe("public data and validation boundaries", () => {
       response.body,
       /property="og:image" content="http:\/\/localhost:5173\/api\/og\?type=blog&amp;id=hello-world"/,
     );
+  });
+
+  it("creates, lists, serves, and deletes ephemeral shares", async () => {
+    const cookie = await adminSessionCookie();
+    const id = "550e8400-e29b-41d4-a716-446655440000";
+    const expiredId = "550e8400-e29b-41d4-a716-446655440003";
+    const client = fakeClient({
+      share: [
+        {
+          id: expiredId,
+          title: "Old expired share",
+          files: [],
+          expires_at: "2000-01-01T00:00:00.000Z",
+          created_at: "2000-01-01T00:00:00.000Z",
+        },
+      ],
+    });
+    const deletedPaths = [];
+    const createResponse = responseMock();
+    await shareHandler.handleSharesAdminRequest(
+      requestMock({
+        method: "POST",
+        url: "/api/shares",
+        headers: { cookie },
+        body: {
+          id,
+          title: "Temporary files",
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          files: [{
+            name: "hello.txt",
+            url: "https://storage.example/hello.txt",
+            size: 5,
+            contentType: "text/plain",
+            path: `share/${id}/hello.txt`,
+          }],
+        },
+      }),
+      createResponse,
+      env,
+      () => client,
+    );
+    assert.equal(createResponse.statusCode, 201);
+
+    const listResponse = responseMock();
+    await shareHandler.handleSharesAdminRequest(
+      requestMock({
+        method: "GET",
+        url: "/api/shares",
+        headers: { cookie },
+      }),
+      listResponse,
+      env,
+      () => client,
+    );
+    assert.equal(listResponse.statusCode, 200);
+    assert.ok(listResponse.body.some((share) => share.title === "Temporary files"));
+
+    const publicResponse = responseMock();
+    await shareHandler.handlePublicShareRequest(
+      requestMock({ url: `/api/share?id=${id}` }),
+      publicResponse,
+      env,
+      () => client,
+    );
+    assert.equal(publicResponse.statusCode, 200);
+    assert.equal(publicResponse.body.title, "Temporary files");
+
+    const fileResponse = responseMock();
+    await shareHandler.handlePublicShareRequest(
+      requestMock({ url: `/api/share?id=${id}&file=hello.txt` }),
+      fileResponse,
+      env,
+      () => client,
+    );
+    assert.equal(fileResponse.statusCode, 302);
+    assert.equal(fileResponse.headers.location, "https://storage.example/hello.txt");
+
+    const deleteResponse = responseMock();
+    await shareHandler.handleSharesAdminRequest(
+      requestMock({
+        method: "DELETE",
+        url: `/api/shares?id=${id}`,
+        headers: { cookie },
+      }),
+      deleteResponse,
+      env,
+      () => client,
+      async (paths) => deletedPaths.push(...paths),
+    );
+    assert.equal(deleteResponse.statusCode, 200);
+    assert.deepEqual(deletedPaths, [`share/${id}/hello.txt`]);
+  });
+
+  it("returns 404 for expired or missing public shares", async () => {
+    const id = "550e8400-e29b-41d4-a716-446655440001";
+    const client = fakeClient({
+      share: [{
+        id,
+        title: "Expired",
+        files: [],
+        expires_at: "2000-01-01T00:00:00.000Z",
+        created_at: "2000-01-01T00:00:00.000Z",
+      }],
+    });
+    const response = responseMock();
+    await shareHandler.handlePublicShareRequest(
+      requestMock({ url: `/api/share?id=${id}` }),
+      response,
+      env,
+      () => client,
+    );
+    assert.equal(response.statusCode, 404);
+  });
+
+  it("cleans expired shares and their storage objects", async () => {
+    const id = "550e8400-e29b-41d4-a716-446655440002";
+    const deletedPaths = [];
+    const client = fakeClient({
+      share: [{
+        id,
+        title: "Expired",
+        files: [{
+          name: "old.txt",
+          url: "https://storage.example/old.txt",
+          size: 3,
+          contentType: "text/plain",
+          path: `share/${id}/old.txt`,
+        }],
+        expires_at: "2000-01-01T00:00:00.000Z",
+        created_at: "2000-01-01T00:00:00.000Z",
+      }],
+    });
+    const response = responseMock();
+    await shareCleanup.handleShareCleanupRequest(
+      requestMock({
+        url: "/api/share-cleanup",
+        headers: { authorization: `Bearer ${env.CRON_SECRET}` },
+      }),
+      response,
+      env,
+      async (paths) => deletedPaths.push(...paths),
+      () => client,
+    );
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(deletedPaths, [`share/${id}/old.txt`]);
   });
 
   it("renders blog meta previews from rewritten paths with published title and excerpt", async () => {

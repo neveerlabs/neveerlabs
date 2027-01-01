@@ -20,6 +20,7 @@ import type { Project } from "./types/projects";
 import { projectSlug, releaseVersionPath } from "./utils/projectSlug";
 import { plainMarkdownText } from "./utils/markdownText";
 import { AdminPage } from "./pages/AdminPage";
+import { SharesPage } from "./pages/SharesPage";
 import { ErrorPage } from "./pages/ErrorPage";
 import { BlogPage } from "./pages/BlogPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
@@ -44,6 +45,7 @@ type Page =
   | "privacy"
   | "terms"
   | "help"
+  | "shares"
   | "not-found";
 type PageNavigationHandler = (
   event: MouseEvent<HTMLAnchorElement>,
@@ -141,6 +143,9 @@ function getPageFromPathname(pathname: string): Page {
       return "blog";
     }
     return "not-found";
+  }
+  if (pageSegment === "shares") {
+    return segments.length === projectOffset + 1 ? "shares" : "not-found";
   }
   if (segments.length !== projectOffset + 1) return "not-found";
   if (pageSegment === "404") return "not-found";
@@ -348,6 +353,7 @@ const pageTitles: Record<Language, Record<Page, string>> = {
     privacy: "Privacy Policy — neverlabs",
     terms: "Terms of Service — neverlabs",
     help: "Help Center — neverlabs",
+    shares: "Ephemeral File Share — neverlabs",
     "not-found": "Page not found — neverlabs",
   },
   zh: {
@@ -360,6 +366,7 @@ const pageTitles: Record<Language, Record<Page, string>> = {
     privacy: "隐私政策 — neverlabs",
     terms: "服务条款 — neverlabs",
     help: "帮助中心 — neverlabs",
+    shares: "临时文件分享 — neverlabs",
     "not-found": "页面未找到 — neverlabs",
   },
 };
@@ -1396,6 +1403,10 @@ function PageSections({
 
   if (page === "help") {
     return <HelpCenterPage language={language} onNavigate={onNavigate} />;
+  }
+
+  if (page === "shares") {
+    return <SharesPage language={language} />;
   }
 
   return null;

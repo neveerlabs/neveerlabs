@@ -17,11 +17,26 @@ export default async function handler(request: VercelRequest, response: VercelRe
     response.status(401).json({ error: "Admin authentication is required." });
     return;
   }
-  const body = request.body as { objectKey?: unknown; name?: unknown; contentType?: unknown; size?: unknown } | undefined;
+  const body = request.body as {
+    objectKey?: unknown;
+    name?: unknown;
+    contentType?: unknown;
+    size?: unknown;
+    scope?: unknown;
+  } | undefined;
   const objectKey = typeof body?.objectKey === "string" ? body.objectKey : "";
   const name = typeof body?.name === "string" ? body.name : "";
   const contentType = typeof body?.contentType === "string" ? body.contentType : "";
   const size = typeof body?.size === "number" ? body.size : Number.NaN;
+  const scope = body?.scope ?? "release";
+  if (scope !== "release" && scope !== "share") {
+    response.status(400).json({ error: "Invalid upload scope." });
+    return;
+  }
+  if (scope === "share" && (!objectKey.startsWith("share/") || size > 50 * 1024 * 1024)) {
+    response.status(400).json({ error: "Invalid share object." });
+    return;
+  }
   if (!objectKey || objectKey.startsWith("/") || objectKey.includes("..") || objectKey.includes("\\") || !name || !Number.isSafeInteger(size)) {
     response.status(400).json({ error: "Invalid verification request." });
     return;

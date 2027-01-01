@@ -2,7 +2,7 @@ import { defineConfig, loadEnv } from "vite";
 import type { Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { handleAdminRequest } from "./src/server/admin-handler";
+import { handleAdminRequest, readJsonBody } from "./src/server/admin-handler";
 import {
   handleBlogAdminRequest,
   handlePublicBlogRequest,
@@ -11,6 +11,11 @@ import { handleReleaseArchiveRequest } from "./src/server/archive-handler";
 import { handleProjectPreviewRequest } from "./src/server/project-preview";
 import { handleOgImageRequest } from "./src/server/og-image";
 import { handleMetaPreviewRequest } from "./src/server/meta-preview";
+import {
+  handlePublicShareRequest,
+  handleSharesAdminRequest,
+} from "./src/server/share-handler";
+import { handleShareCleanupRequest } from "./src/server/share-cleanup";
 import { handleProjectsRequest } from "./api/projects";
 import { safeErrorLabel } from "./src/server/security";
 
@@ -156,6 +161,7 @@ function localProjectPreviewPlugin(env: Record<string, string | undefined>): Plu
               response.statusCode = 500;
               response.setHeader("Content-Type", "text/plain; charset=utf-8");
             }
+
             response.end("OG image is temporarily unavailable.");
           });
           return;
@@ -259,6 +265,93 @@ function localProjectPreviewPlugin(env: Record<string, string | undefined>): Plu
             response.setHeader("Content-Type", "text/plain; charset=utf-8");
           }
           response.end("Preview is temporarily unavailable.");
+        });
+      });
+    },
+  };
+}
+
+function localShareApiPlugin(env: Record<string, string | undefined>): Plugin {
+  return {
+    name: "local-share-api",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const requestUrl = new URL(
+          request.url ?? "/",
+          `http://${request.headers.host ?? "localhost"}`,
+        );
+        if (
+          requestUrl.pathname !== "/api/share" &&
+          requestUrl.pathname !== "/api/shares" &&
+          requestUrl.pathname !== "/api/share-cleanup"
+        ) {
+          next();
+          return;
+        }
+
+        const adapter = {
+          status(code: number) {
+            response.statusCode = code;
+            return this;
+          },
+          setHeader(name: string, value: string | number | readonly string[]) {
+            response.setHeader(name, value);
+            return this;
+          },
+          json(body: unknown) {
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
+            response.end(JSON.stringify(body));
+            return this;
+          },
+          redirect(url: string, status = 302) {
+            response.statusCode = status;
+            response.setHeader("Location", url);
+            response.end();
+            return this;
+          },
+          end(body?: string) {
+            response.end(body);
+            return this;
+          },
+        };
+
+        void (async () => {
+          const body = request.method === "POST"
+            ? await readJsonBody({
+              method: request.method,
+              url: request.url,
+              headers: request.headers,
+              [Symbol.asyncIterator]: request[Symbol.asyncIterator].bind(request),
+            })
+            : undefined;
+          const shareRequest = {
+            method: request.method,
+            url: request.url,
+            headers: request.headers,
+            body,
+            [Symbol.asyncIterator]: request[Symbol.asyncIterator].bind(request),
+          };
+          if (requestUrl.pathname === "/api/share") {
+            await handlePublicShareRequest(shareRequest, adapter, env);
+          } else if (requestUrl.pathname === "/api/shares") {
+            await handleSharesAdminRequest(shareRequest, adapter, env);
+          } else {
+            await handleShareCleanupRequest(
+              {
+                method: request.method,
+                headers: request.headers,
+              },
+              adapter,
+              env,
+            );
+          }
+        })().catch((error: unknown) => {
+          server.config.logger.error(`Share API request failed: ${safeErrorLabel(error)}`);
+          if (!response.headersSent) {
+            response.statusCode = 500;
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
+          }
+          response.end(JSON.stringify({ error: "Share API request failed." }));
         });
       });
     },
@@ -438,6 +531,7 @@ export default defineConfig(({ mode }) => {
       deploymentMetadataPlugin(env),
       localProjectsApiPlugin(env),
       localProjectPreviewPlugin(env),
+      localShareApiPlugin(env),
       localReleaseArchivePlugin(env),
       localAdminApiPlugin(env),
       localPublicBlogApiPlugin(env),

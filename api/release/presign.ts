@@ -16,6 +16,9 @@ const allowedTypes = new Set([
   "text/plain",
 ]);
 
+const maxReleaseSize = 5_000_000_000;
+const maxShareSize = 50 * 1024 * 1024;
+
 function safeFilename(filename: string): string | null {
   if (
     filename.length > 200 ||
@@ -43,19 +46,40 @@ export default async function handler(request: VercelRequest, response: VercelRe
     response.status(401).json({ error: "Admin authentication is required." });
     return;
   }
-  const body = request.body as { filename?: unknown; contentType?: unknown; sizeBytes?: unknown } | undefined;
+  const body = request.body as {
+    filename?: unknown;
+    contentType?: unknown;
+    sizeBytes?: unknown;
+    scope?: unknown;
+    shareId?: unknown;
+  } | undefined;
   const filename = typeof body?.filename === "string" ? safeFilename(body.filename) : null;
   const contentType = typeof body?.contentType === "string" ? body.contentType : "";
   const sizeBytes = typeof body?.sizeBytes === "number" ? body.sizeBytes : Number.NaN;
-  if (!filename || !allowedTypes.has(contentType)) {
+  const scope = body?.scope;
+  const shareId = typeof body?.shareId === "string" ? body.shareId : "";
+  const shareScope = scope === "share";
+  const validShareId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(shareId);
+  if (scope !== undefined && scope !== "release" && scope !== "share") {
+    response.status(400).json({ error: "Invalid upload scope." });
+    return;
+  }
+  if (!filename || (!shareScope && !allowedTypes.has(contentType)) || (shareScope && !contentType)) {
     response.status(400).json({ error: "Invalid filename or content type." });
     return;
   }
-  if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > 5_000_000_000) {
+  if (shareScope && !validShareId) {
+    response.status(400).json({ error: "Invalid share id." });
+    return;
+  }
+  const maxSize = shareScope ? maxShareSize : maxReleaseSize;
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > maxSize) {
     response.status(400).json({ error: "Invalid sizeBytes." });
     return;
   }
-  const objectKey = `release/${new Date().getUTCFullYear()}/${randomUUID()}-${filename}`;
+  const objectKey = shareScope
+    ? `share/${shareId}/${filename}`
+    : `release/${new Date().getUTCFullYear()}/${randomUUID()}-${filename}`;
   try {
     const signedUrl = await createSignedUploadUrl(objectKey);
     response.status(200).json({

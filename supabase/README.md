@@ -8,6 +8,8 @@ Untuk **project Supabase baru**, jalankan `schema.sql`, lalu `commit_manager.sql
 
 Untuk **database yang sudah digunakan**, jangan jalankan file setup ini secara otomatis. Terapkan hanya migrasi yang belum tercatat sebagai applied, sesuai urutan nama file: `migrations/20261202200900_projects_platform_array.sql`, `migrations/20261210120000_add_blog_posts.sql`, `migrations/20261210130000_blog_posts_public_read_policy.sql`, lalu `migrations/20261210195500_add_admin_login_rate_limit.sql`. Supabase CLI memakai folder `migrations/` untuk melacak perubahan database; jangan menghapus migrasi yang sudah diterapkan hanya karena definisinya juga ada di `schema.sql`. Setelah perubahan skema proyek, jalankan ulang `commit_manager.sql` bila fungsi atomik perlu disesuaikan.
 
+Untuk Ephemeral File Share, terapkan `migrations/20270101221737_add_ephemeral_shares.sql` pada database Supabase A. Migrasi menambahkan tabel `public.share`; file binary tetap disimpan di bucket Supabase B pada path `share/{shareId}/{filename}`.
+
 Migrasi rate limit admin menambahkan tabel `admin_login_rate_limits` dan fungsi `admin_login_rate_limit`. Fungsi ini hanya dapat dipanggil oleh `service_role`; database menyimpan HMAC IP client, bukan alamat IP mentah. Terapkan migrasi sebelum memakai endpoint login admin; jika fungsi belum tersedia, endpoint login gagal tertutup dengan `503`.
 
 `schema.sql` adalah snapshot setup final untuk database baru, bukan pengganti riwayat migrasi untuk database yang sudah berjalan. File migration disimpan agar `supabase db push` dan setup database lain tetap dapat menerapkan perubahan yang belum ada.
